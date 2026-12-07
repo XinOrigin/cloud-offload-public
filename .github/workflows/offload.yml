@@ -1,0 +1,35 @@
+name: Cloud Offload (w18-8prs)
+on:
+  push:
+    branches: ['ci/offload-**']
+permissions:
+  contents: read
+jobs:
+  offload:
+    name: Ubuntu 24.04 (w18-8prs)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        item: ["w18-bench-openclaw-cfg", "w18-bench-report-nulls", "w18-tl-shell-exit-status", "w18-tl-running-state", "w18-sec-daemon-bounds", "w18-sight-campaign-ev", "w18-sight-resource-gate", "w18-sight-savings-rate"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          persist-credentials: false
+      - name: Run Offloaded Command
+        working-directory: workspace
+        env:
+          OFFLOAD_ITEM: ${{ matrix.item }}
+        run: bash -eo pipefail ../.cloud-offload/run.sh
+      - name: Upload Offload Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offload-w18-8prs-${{ matrix.item }}
+          path: |
+            workspace/results/*
+          retention-days: 1
+          if-no-files-found: warn

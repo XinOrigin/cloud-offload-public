@@ -1,0 +1,27 @@
+{
+  "item": "w18-tl-shell-exit-status",
+  "kind": "tokenless_py",
+  "branch": "fix/tokenless/sync-shell-exit-code-status",
+  "commit_sha": "207693ddb0f70b5205dd8debed5059ded520c660",
+  "base_sha": "863e7b29809a9a3d3be3c0757b24e303cdc81370",
+  "changed_files": [
+    "src/tokenless/adapters/tokenless/claude-code/hook_adapter.py",
+    "src/tokenless/adapters/tokenless/common/hooks/result_utils.py",
+    "src/tokenless/adapters/tokenless/cosh-ng/hook_adapter.py",
+    "src/tokenless/adapters/tokenless/qoder/hook_adapter.py",
+    "src/tokenless/tests/test_hook_exit_status.py"
+  ],
+  "sparse_paths": [
+    "src/tokenless"
+  ],
+  "test_files": [
+    "src/tokenless/tests/test_hook_exit_status.py"
+  ],
+  "changed_py": [
+    "src/tokenless/adapters/tokenless/claude-code/hook_adapter.py",
+    "src/tokenless/adapters/tokenless/common/hooks/result_utils.py",
+    "src/tokenless/adapters/tokenless/cosh-ng/hook_adapter.py",
+    "src/tokenless/adapters/tokenless/qoder/hook_adapter.py",
+    "src/tokenless/tests/test_hook_exit_status.py"
+  ]
+}

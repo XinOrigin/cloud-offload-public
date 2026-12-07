@@ -1,0 +1,27 @@
+{
+  "item": "w18-bench-openclaw-cfg",
+  "kind": "benchmark_py",
+  "branch": "fix/benchmark/atomic-openclaw-config-paths",
+  "commit_sha": "f90b557379ffe7e8fa0bca649b1567b9772028e1",
+  "base_sha": "863e7b29809a9a3d3be3c0757b24e303cdc81370",
+  "changed_files": [
+    "benchmark/claweval-runner/scripts/check_openclaw_env.py",
+    "benchmark/claweval-runner/src/ce_runner/infra.py",
+    "benchmark/claweval-runner/src/ce_runner/skill_generator.py",
+    "benchmark/claweval-runner/src/ce_runner/tool_injector.py",
+    "benchmark/claweval-runner/tests/test_openclaw_config_atomic.py"
+  ],
+  "sparse_paths": [
+    "benchmark/claweval-runner"
+  ],
+  "test_files": [
+    "benchmark/claweval-runner/tests/test_openclaw_config_atomic.py"
+  ],
+  "changed_py": [
+    "benchmark/claweval-runner/scripts/check_openclaw_env.py",
+    "benchmark/claweval-runner/src/ce_runner/infra.py",
+    "benchmark/claweval-runner/src/ce_runner/skill_generator.py",
+    "benchmark/claweval-runner/src/ce_runner/tool_injector.py",
+    "benchmark/claweval-runner/tests/test_openclaw_config_atomic.py"
+  ]
+}

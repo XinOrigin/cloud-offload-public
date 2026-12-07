@@ -1,0 +1,28 @@
+{
+  "item": "w18-sec-daemon-bounds",
+  "kind": "sec_core_py",
+  "branch": "fix/sec-core/enforce-daemon-write-deadlines",
+  "commit_sha": "3ee926858227d64d3f7c3d33707bb6c324a8355a",
+  "base_sha": "863e7b29809a9a3d3be3c0757b24e303cdc81370",
+  "changed_files": [
+    "src/agent-sec-core/agent-sec-cli/src/agent_sec_cli/daemon/client.py",
+    "src/agent-sec-core/agent-sec-cli/src/agent_sec_cli/daemon/protocol.py",
+    "src/agent-sec-core/agent-sec-cli/src/agent_sec_cli/daemon/server.py",
+    "src/agent-sec-core/tests/unit-test/daemon/test_client_server.py",
+    "src/agent-sec-core/tests/unit-test/daemon/test_protocol.py"
+  ],
+  "sparse_paths": [
+    "src/agent-sec-core"
+  ],
+  "test_files": [
+    "src/agent-sec-core/tests/unit-test/daemon/test_client_server.py",
+    "src/agent-sec-core/tests/unit-test/daemon/test_protocol.py"
+  ],
+  "changed_py": [
+    "src/agent-sec-core/agent-sec-cli/src/agent_sec_cli/daemon/client.py",
+    "src/agent-sec-core/agent-sec-cli/src/agent_sec_cli/daemon/protocol.py",
+    "src/agent-sec-core/agent-sec-cli/src/agent_sec_cli/daemon/server.py",
+    "src/agent-sec-core/tests/unit-test/daemon/test_client_server.py",
+    "src/agent-sec-core/tests/unit-test/daemon/test_protocol.py"
+  ]
+}

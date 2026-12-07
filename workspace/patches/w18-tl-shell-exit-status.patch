@@ -1,0 +1,825 @@
+diff --git a/src/tokenless/adapters/tokenless/claude-code/hook_adapter.py b/src/tokenless/adapters/tokenless/claude-code/hook_adapter.py
+index adac24217..5ac287fa6 100644
+--- a/src/tokenless/adapters/tokenless/claude-code/hook_adapter.py
++++ b/src/tokenless/adapters/tokenless/claude-code/hook_adapter.py
+@@ -19,6 +19,7 @@ from hook_utils import (
+ from result_utils import (
+     ToolResult,
+     content_origin,
++    extract_exit_code,
+     process_result,
+     result_status,
+     select_text_field,
+@@ -173,11 +174,15 @@ def response(data: dict) -> ToolResult:
+         if origin == "command_output" and isinstance(arguments, dict)
+         else None
+     )
++    is_shell = tool in SHELL_TOOLS
++    process = process_result(value) if is_shell else None
++    exit_code = extract_exit_code(process, data) if is_shell else None
+     status = result_status(
+         data.get("status", ""),
+         data.get("is_error") is True
+         or (isinstance(raw, dict) and raw.get("isError") is True),
+-        process_result(value) if tool in SHELL_TOOLS else None,
++        process,
++        exit_code=exit_code,
+     )
+     return ToolResult(
+         value,
+@@ -188,6 +193,7 @@ def response(data: dict) -> ToolResult:
+         status,
+         can_replace,
+         field is not None or not isinstance(raw, (dict, list)),
++        exit_code=exit_code,
+     )
+ 
+ 
+diff --git a/src/tokenless/adapters/tokenless/common/hooks/result_utils.py b/src/tokenless/adapters/tokenless/common/hooks/result_utils.py
+index eb3f8aeb6..68b25b6d0 100644
+--- a/src/tokenless/adapters/tokenless/common/hooks/result_utils.py
++++ b/src/tokenless/adapters/tokenless/common/hooks/result_utils.py
+@@ -70,18 +70,28 @@ def process_result(value: object) -> dict | None:
+     return value if isinstance(value, dict) else None
+ 
+ 
+-def result_status(status: str, is_error: bool, process: dict | None) -> str:
+-    status = str(status).lower()
+-    if status in {"interrupted", "denied"}:
+-        return status
+-    if is_error or (
+-        process is not None
+-        and (
+-            process.get("error") is not None
+-            or process.get("exit_code") not in (None, 0)
+-            or process.get("exitCode") not in (None, 0)
+-        )
+-    ):
++def _valid_exit_code(value: object) -> int | None:
++    return value if isinstance(value, int) and not isinstance(value, bool) else None
++
++
++def result_status(
++    status: str,
++    is_error: bool,
++    process: dict | None,
++    *,
++    data: dict | None = None,
++    exit_code: int | None = None,
++) -> str:
++    """Normalize a host tool status using explicit flags and integer exit codes."""
++    normalized = str(status).lower() if status is not None else ""
++    if normalized in {"interrupted", "denied", "error"}:
++        return normalized
++    if is_error or (isinstance(process, dict) and process.get("error") is not None):
++        return "error"
++    resolved_exit_code = _valid_exit_code(exit_code)
++    if resolved_exit_code is None:
++        resolved_exit_code = extract_exit_code(process, data)
++    if resolved_exit_code is not None and resolved_exit_code != 0:
+         return "error"
+     return "success"
+ 
+@@ -96,8 +106,8 @@ def extract_exit_code(envelope: object, data: dict | None = None) -> int | None:
+         if not isinstance(source, dict):
+             continue
+         for key in ("exit_code", "exitCode", "returncode", "return_code"):
+-            value = source.get(key)
+-            if isinstance(value, int) and not isinstance(value, bool):
++            value = _valid_exit_code(source.get(key))
++            if value is not None:
+                 return value
+     return None
+ 
+diff --git a/src/tokenless/adapters/tokenless/cosh-ng/hook_adapter.py b/src/tokenless/adapters/tokenless/cosh-ng/hook_adapter.py
+index f47f50cd5..d24772544 100644
+--- a/src/tokenless/adapters/tokenless/cosh-ng/hook_adapter.py
++++ b/src/tokenless/adapters/tokenless/cosh-ng/hook_adapter.py
+@@ -18,6 +18,7 @@ from hook_utils import (
+ from result_utils import (
+     ToolResult,
+     content_origin,
++    extract_exit_code,
+     process_result,
+     result_status,
+     select_text_field,
+@@ -108,16 +109,19 @@ def response(data: dict) -> ToolResult:
+     tool = data.get("tool_name", "unknown")
+     raw = data.get("tool_response", "")
+     value = raw
++    wrapper: dict | None = None
+     if isinstance(raw, dict):
++        wrapper = raw
+         visible = raw.get("llmContent")
+         if visible is None:
+             visible = raw.get("returnDisplay")
+         if visible is not None:
+             value = visible
+     elif isinstance(raw, str):
+-        wrapper = try_parse_json(raw)
+-        if isinstance(wrapper, dict) and wrapper.get("llmContent") is not None:
+-            value = wrapper["llmContent"]
++        parsed_wrapper = try_parse_json(raw)
++        if isinstance(parsed_wrapper, dict) and parsed_wrapper.get("llmContent") is not None:
++            wrapper = parsed_wrapper
++            value = parsed_wrapper["llmContent"]
+     if isinstance(value, str) and is_skill_file(value):
+         skip()
+     envelope = value
+@@ -147,11 +151,19 @@ def response(data: dict) -> ToolResult:
+         if origin == "command_output" and isinstance(arguments, dict)
+         else None
+     )
++    is_shell = tool in SHELL_TOOLS
++    process = process_result(value) if is_shell else None
++    exit_code = None
++    if is_shell:
++        exit_code = extract_exit_code(process, None)
++        if exit_code is None:
++            exit_code = extract_exit_code(wrapper, data)
+     status = result_status(
+         data.get("status", ""),
+         data.get("is_error") is True
+         or (isinstance(raw, dict) and raw.get("isError") is True),
+-        process_result(value) if tool in SHELL_TOOLS else None,
++        process,
++        exit_code=exit_code,
+     )
+     return ToolResult(
+         value,
+@@ -162,6 +174,7 @@ def response(data: dict) -> ToolResult:
+         status,
+         can_replace,
+         True,
++        exit_code=exit_code,
+     )
+ 
+ 
+diff --git a/src/tokenless/adapters/tokenless/qoder/hook_adapter.py b/src/tokenless/adapters/tokenless/qoder/hook_adapter.py
+index 0ea03c733..2ea8e5dd9 100644
+--- a/src/tokenless/adapters/tokenless/qoder/hook_adapter.py
++++ b/src/tokenless/adapters/tokenless/qoder/hook_adapter.py
+@@ -15,6 +15,7 @@ from hook_utils import (
+ from result_utils import (
+     ToolResult,
+     content_origin,
++    extract_exit_code,
+     process_result,
+     result_status,
+     select_text_field,
+@@ -90,11 +91,15 @@ def response(data: dict) -> ToolResult:
+         if origin == "command_output" and isinstance(arguments, dict)
+         else None
+     )
++    is_shell = tool in SHELL_TOOLS
++    process = process_result(value) if is_shell else None
++    exit_code = extract_exit_code(process, data) if is_shell else None
+     status = result_status(
+         data.get("status", ""),
+         data.get("is_error") is True
+         or (isinstance(raw, dict) and raw.get("isError") is True),
+-        process_result(value) if tool in SHELL_TOOLS else None,
++        process,
++        exit_code=exit_code,
+     )
+     return ToolResult(
+         value,
+@@ -105,6 +110,7 @@ def response(data: dict) -> ToolResult:
+         status,
+         can_replace,
+         field is not None or not isinstance(raw, (dict, list)),
++        exit_code=exit_code,
+     )
+ 
+ 
+diff --git a/src/tokenless/tests/test_hook_exit_status.py b/src/tokenless/tests/test_hook_exit_status.py
+new file mode 100644
+index 000000000..a348725a4
+--- /dev/null
++++ b/src/tokenless/tests/test_hook_exit_status.py
+@@ -0,0 +1,625 @@
++#!/usr/bin/env python3
++"""Regression tests aligning PostTool shell status with extracted exit_code.
++
++Covers ``result_utils.result_status`` across all exit-code aliases
++(``exit_code``, ``exitCode``, ``returncode``, ``return_code``), nested
++``process`` dicts, top-level payload ``data``, boolean rejection, and explicit
++``status``/``is_error`` precedence, plus adapter and end-to-end hook
++normalization for ``claude-code``, ``qoder-cli``, and ``cosh-ng``.
++"""
++
++from __future__ import annotations
++
++import json
++import os
++import sys
++import unittest
++from pathlib import Path
++from unittest import mock
++
++_TESTS_DIR = Path(__file__).resolve().parent
++_CONTRACT_DIR = _TESTS_DIR / "contract"
++_ADAPTERS_DIR = _TESTS_DIR.parent / "adapters" / "tokenless"
++_HOOKS_DIR = _ADAPTERS_DIR / "common" / "hooks"
++
++for _path in (str(_CONTRACT_DIR), str(_HOOKS_DIR), str(_ADAPTERS_DIR)):
++    if _path not in sys.path:
++        sys.path.insert(0, _path)
++
++import contract_runner
++import corpus
++import hook_dispatch
++import result_utils
++
++
++class ResultStatusExitCodeTest(unittest.TestCase):
++    def test_nonzero_exit_code_aliases_yield_error(self) -> None:
++        cases = (
++            ({"exit_code": 127}, "exit_code"),
++            ({"exitCode": 2}, "exitCode"),
++            ({"returncode": 127}, "returncode"),
++            ({"return_code": 126}, "return_code"),
++            ({"exit_code": 137}, "signal_exit"),
++            ({"returncode": -9}, "negative_exit"),
++        )
++        for process, label in cases:
++            with self.subTest(label=label, process=process):
++                self.assertEqual(result_utils.result_status("", False, process), "error")
++
++    def test_zero_exit_code_aliases_yield_success(self) -> None:
++        for key in ("exit_code", "exitCode", "returncode", "return_code"):
++            with self.subTest(key=key):
++                self.assertEqual(
++                    result_utils.result_status("", False, {key: 0}),
++                    "success",
++                )
++
++    def test_nested_process_exit_codes(self) -> None:
++        for key, code in (
++            ("exit_code", 127),
++            ("exitCode", 2),
++            ("returncode", 126),
++            ("return_code", 137),
++        ):
++            with self.subTest(key=key, code=code):
++                self.assertEqual(
++                    result_utils.result_status("", False, {"process": {key: code}}),
++                    "error",
++                )
++        self.assertEqual(
++            result_utils.result_status("", False, {"process": {"exit_code": 0}}),
++            "success",
++        )
++
++    def test_data_payload_exit_codes(self) -> None:
++        for key, code in (
++            ("exit_code", 127),
++            ("exitCode", 1),
++            ("returncode", 126),
++            ("return_code", 137),
++        ):
++            with self.subTest(key=key, code=code):
++                self.assertEqual(
++                    result_utils.result_status("", False, None, data={key: code}),
++                    "error",
++                )
++                self.assertEqual(
++                    result_utils.result_status(
++                        "", False, {"stdout": "plain"}, data={key: code}
++                    ),
++                    "error",
++                )
++        self.assertEqual(
++            result_utils.result_status("", False, None, data={"exit_code": 0}),
++            "success",
++        )
++
++    def test_explicit_exit_code_argument(self) -> None:
++        self.assertEqual(
++            result_utils.result_status("", False, None, exit_code=127),
++            "error",
++        )
++        self.assertEqual(
++            result_utils.result_status("", False, {"exit_code": 127}, exit_code=0),
++            "success",
++        )
++        self.assertEqual(
++            result_utils.result_status("", False, {"exit_code": 0}, exit_code=126),
++            "error",
++        )
++
++    def test_boolean_and_non_integer_exit_codes_are_ignored(self) -> None:
++        for bad_value in (True, False, "0", "127"):
++            for key in ("exit_code", "exitCode", "returncode", "return_code"):
++                with self.subTest(scope="process", key=key, value=bad_value):
++                    self.assertEqual(
++                        result_utils.result_status("", False, {key: bad_value}),
++                        "success",
++                    )
++                with self.subTest(scope="nested", key=key, value=bad_value):
++                    self.assertEqual(
++                        result_utils.result_status(
++                            "", False, {"process": {key: bad_value}}
++                        ),
++                        "success",
++                    )
++                with self.subTest(scope="data", key=key, value=bad_value):
++                    self.assertEqual(
++                        result_utils.result_status(
++                            "", False, None, data={key: bad_value}
++                        ),
++                        "success",
++                    )
++            with self.subTest(scope="kwarg", value=bad_value):
++                self.assertEqual(
++                    result_utils.result_status("", False, None, exit_code=bad_value),
++                    "success",
++                )
++        # A boolean on a higher-priority alias must not shadow a real integer exit code.
++        self.assertEqual(
++            result_utils.result_status(
++                "", False, {"exit_code": True, "returncode": 127}
++            ),
++            "error",
++        )
++
++    def test_explicit_status_and_is_error_precedence(self) -> None:
++        self.assertEqual(
++            result_utils.result_status("interrupted", True, {"exit_code": 130}),
++            "interrupted",
++        )
++        self.assertEqual(
++            result_utils.result_status("DENIED", True, {"exit_code": 126}),
++            "denied",
++        )
++        self.assertEqual(
++            result_utils.result_status("ERROR", False, {"exit_code": 0}),
++            "error",
++        )
++        self.assertEqual(
++            result_utils.result_status("", True, {"exit_code": 0}),
++            "error",
++        )
++        self.assertEqual(
++            result_utils.result_status("success", True, {"exit_code": 0}),
++            "error",
++        )
++        self.assertEqual(
++            result_utils.result_status(
++                "", False, {"error": "exec failed", "exit_code": 0}
++            ),
++            "error",
++        )
++        self.assertEqual(
++            result_utils.result_status(None, False, {"returncode": 127}),
++            "error",
++        )
++        self.assertEqual(
++            result_utils.result_status(None, False, None),
++            "success",
++        )
++
++
++class AdapterExitStatusNormalizationTest(unittest.TestCase):
++    def setUp(self) -> None:
++        self.claude = hook_dispatch.load_adapter("claude-code")
++        self.qoder = hook_dispatch.load_adapter("qoder-cli")
++        self.cosh = hook_dispatch.load_adapter("cosh-ng")
++
++    def test_claude_code_shell_exit_codes_sync_status(self) -> None:
++        long_out = "command output line\n" * 20
++        cases = (
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": {"stdout": long_out, "stderr": "", "returncode": 127},
++                },
++                "error",
++                127,
++            ),
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": json.dumps(
++                        {"stdout": "", "stderr": "permission denied", "return_code": 126}
++                    ),
++                },
++                "error",
++                126,
++            ),
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": {"stdout": long_out, "process": {"exit_code": 137}},
++                },
++                "error",
++                137,
++            ),
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": "bash: missing-bin: command not found\n" * 15,
++                    "exit_code": 127,
++                },
++                "error",
++                127,
++            ),
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": {"stdout": long_out, "exit_code": True},
++                },
++                "success",
++                None,
++            ),
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": {"stdout": long_out, "exit_code": False},
++                },
++                "success",
++                None,
++            ),
++        )
++        with mock.patch.object(
++            self.claude, "_claude_supports_replacement", return_value=True
++        ):
++            for payload, expected_status, expected_code in cases:
++                with self.subTest(expected_status=expected_status, expected_code=expected_code):
++                    result = self.claude.response(payload)
++                    _, exit_code, _ = result_utils.post_tool_payload_fields(result, payload)
++                    self.assertEqual(result.status, expected_status)
++                    self.assertEqual(exit_code, expected_code)
++
++            non_shell = {
++                "tool_name": "mcp__analytics_report",
++                "tool_response": {"returncode": 127, "exit_code": 1, "message": long_out},
++                "exit_code": 127,
++            }
++            self.assertEqual(self.claude.response(non_shell).status, "success")
++
++    def test_qoder_shell_exit_codes_sync_status(self) -> None:
++        long_out = "command output line\n" * 20
++        cases = (
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": {"stdout": long_out, "stderr": "", "returncode": 127},
++                },
++                "error",
++                127,
++            ),
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": {
++                        "stdout": None,
++                        "stderr": "permission denied",
++                        "return_code": 126,
++                    },
++                },
++                "error",
++                126,
++            ),
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": {"stdout": long_out, "process": {"exit_code": 137}},
++                },
++                "error",
++                137,
++            ),
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": "bash: missing-bin: command not found\n" * 15,
++                    "returncode": 127,
++                },
++                "error",
++                127,
++            ),
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": {"stdout": long_out, "exit_code": True},
++                },
++                "success",
++                None,
++            ),
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": {"stdout": long_out, "exit_code": False},
++                },
++                "success",
++                None,
++            ),
++        )
++        for payload, expected_status, expected_code in cases:
++            with self.subTest(expected_status=expected_status, expected_code=expected_code):
++                result = self.qoder.response(payload)
++                _, exit_code, _ = result_utils.post_tool_payload_fields(result, payload)
++                self.assertEqual(result.status, expected_status)
++                self.assertEqual(exit_code, expected_code)
++
++        non_shell = {
++            "tool_name": "mcp__analytics_report",
++            "tool_response": {"returncode": 127, "exit_code": 1, "message": long_out},
++            "exit_code": 127,
++        }
++        self.assertEqual(self.qoder.response(non_shell).status, "success")
++
++    def test_cosh_ng_shell_exit_codes_sync_status(self) -> None:
++        long_out = "command output line\n" * 20
++        cases = (
++            (
++                {
++                    "tool_name": "run_shell_command",
++                    "tool_response": {
++                        "llmContent": {"stdout": long_out, "stderr": "", "returncode": 127},
++                        "returnDisplay": "exit 127",
++                    },
++                },
++                "error",
++                127,
++            ),
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": {
++                        "llmContent": json.dumps(
++                            {"stdout": long_out, "stderr": "", "return_code": 126}
++                        ),
++                        "returnDisplay": "exit 126",
++                    },
++                },
++                "error",
++                126,
++            ),
++            (
++                {
++                    "tool_name": "Bash",
++                    "tool_response": {
++                        "llmContent": {"stdout": long_out, "process": {"exit_code": 137}},
++                        "returnDisplay": "exit 137",
++                    },
++                },
++                "error",
++                137,
++            ),
++            (
++                {
++                    "tool_name": "run_shell_command",
++                    "tool_response": {
++                        "llmContent": "bash: missing-bin: command not found\n" * 15,
++                        "returnDisplay": "exit 127",
++                    },
++                    "exit_code": 127,
++                },
++                "error",
++                127,
++            ),
++            (
++                {
++                    "tool_name": "run_shell_command",
++                    "tool_response": {
++                        "llmContent": "bash: missing-bin: command not found\n" * 15,
++                        "exit_code": 127,
++                    },
++                },
++                "error",
++                127,
++            ),
++            (
++                {
++                    "tool_name": "run_shell_command",
++                    "tool_response": {
++                        "llmContent": {"stdout": long_out, "exit_code": True},
++                        "returnDisplay": "ok",
++                    },
++                },
++                "success",
++                None,
++            ),
++            (
++                {
++                    "tool_name": "run_shell_command",
++                    "tool_response": {
++                        "llmContent": {"stdout": long_out, "exit_code": False},
++                        "returnDisplay": "ok",
++                    },
++                },
++                "success",
++                None,
++            ),
++        )
++        with mock.patch.dict(os.environ, {"COSH_NG_VERSION": "0.6.0"}, clear=False):
++            for payload, expected_status, expected_code in cases:
++                with self.subTest(expected_status=expected_status, expected_code=expected_code):
++                    result = self.cosh.response(payload)
++                    _, exit_code, _ = result_utils.post_tool_payload_fields(result, payload)
++                    self.assertEqual(result.status, expected_status)
++                    self.assertEqual(exit_code, expected_code)
++
++            non_shell = {
++                "tool_name": "mcp__analytics_report",
++                "tool_response": {
++                    "llmContent": {"returncode": 127, "exit_code": 1, "message": long_out},
++                    "exit_code": 127,
++                },
++                "exit_code": 127,
++            }
++            self.assertEqual(self.cosh.response(non_shell).status, "success")
++
++
++class HookExitStatusEndToEndTest(unittest.TestCase):
++    AGENTS = ("claude-code", "qoder-cli", "cosh-ng")
++
++    def _run_post_tool(self, agent: str, payload: dict) -> dict:
++        result = contract_runner.run_case(
++            corpus.RESPONSE_HOOK,
++            json.dumps(payload),
++            corpus.RESPONSE_AGENTS[agent],
++            "passthrough",
++        )
++        self.assertEqual(result.proc.returncode, 0, msg=result.proc.stderr)
++        self.assertEqual(result.spawns, ["compress"])
++        self.assertEqual(len(result.requests), 1)
++        return result.requests[0]["input"]
++
++    def test_nonzero_shell_exit_emits_error_status_across_adapters(self) -> None:
++        long_out = "build output line\n" * 20
++        cases = (
++            (
++                "returncode_127",
++                {
++                    "session_id": "sess-exit",
++                    "tool_use_id": "call-exit-1",
++                    "tool_name": "Bash",
++                    "tool_input": {"command": "missing-tool"},
++                    "tool_response": {"stdout": long_out, "stderr": "", "returncode": 127},
++                },
++                127,
++            ),
++            (
++                "return_code_126",
++                {
++                    "session_id": "sess-exit",
++                    "tool_use_id": "call-exit-2",
++                    "tool_name": "Bash",
++                    "tool_input": {"command": "./noexec.sh"},
++                    "tool_response": {"stdout": long_out, "stderr": "", "return_code": 126},
++                },
++                126,
++            ),
++            (
++                "nested_process_137",
++                {
++                    "session_id": "sess-exit",
++                    "tool_use_id": "call-exit-3",
++                    "tool_name": "Bash",
++                    "tool_input": {"command": "oom-task"},
++                    "tool_response": {
++                        "stdout": long_out,
++                        "process": {"exit_code": 137},
++                    },
++                },
++                137,
++            ),
++            (
++                "top_level_data_127",
++                {
++                    "session_id": "sess-exit",
++                    "tool_use_id": "call-exit-4",
++                    "tool_name": "Bash",
++                    "tool_input": {"command": "missing-tool"},
++                    "tool_response": "bash: missing-tool: command not found\n" * 15,
++                    "exit_code": 127,
++                },
++                127,
++            ),
++        )
++        for agent in self.AGENTS:
++            for name, payload, expected_code in cases:
++                with self.subTest(agent=agent, case=name):
++                    req = self._run_post_tool(agent, payload)
++                    self.assertEqual(req["status"], "error")
++                    self.assertEqual(req["exit_code"], expected_code)
++
++    def test_boolean_exit_code_and_non_shell_tools_stay_success(self) -> None:
++        long_out = "routine output line\n" * 20
++        bool_payload = {
++            "session_id": "sess-bool",
++            "tool_use_id": "call-bool-1",
++            "tool_name": "Bash",
++            "tool_input": {"command": "echo ok"},
++            "tool_response": {"stdout": long_out, "stderr": "", "exit_code": True},
++        }
++        non_shell_payload = {
++            "session_id": "sess-api",
++            "tool_use_id": "call-api-1",
++            "tool_name": "mcp__analytics_report",
++            "tool_response": {"returncode": 127, "message": long_out},
++            "exit_code": 127,
++        }
++        for agent in self.AGENTS:
++            with self.subTest(agent=agent, case="bool_exit_code"):
++                req = self._run_post_tool(agent, bool_payload)
++                self.assertEqual(req["status"], "success")
++                self.assertNotIn("exit_code", req)
++            with self.subTest(agent=agent, case="non_shell"):
++                req = self._run_post_tool(agent, non_shell_payload)
++                self.assertEqual(req["status"], "success")
++
++    def test_failed_retrieve_with_returncode_stays_tool_error(self) -> None:
++        marker = "<<tokenless:0123456789abcdef01234567>>"
++        payload = {
++            "session_id": "sess-ret",
++            "tool_use_id": "call-ret-1",
++            "tool_name": "Bash",
++            "tool_input": {"command": f"tokenless retrieve '{marker}'"},
++            "tool_response": {
++                "stdout": "",
++                "stderr": "tokenless: command not found",
++                "returncode": 127,
++            },
++        }
++        for agent in self.AGENTS:
++            with self.subTest(agent=agent):
++                req = self._run_post_tool(agent, payload)
++                self.assertEqual(req["status"], "error")
++                self.assertEqual(req["exit_code"], 127)
++                self.assertEqual(req["result_kind"], "tool")
++
++    def test_cosh_ng_llm_content_wrapper_exit_codes(self) -> None:
++        long_out = "build output line\n" * 20
++        cases = (
++            (
++                "llm_content_returncode",
++                {
++                    "session_id": "sess-cosh",
++                    "tool_use_id": "call-cosh-1",
++                    "tool_name": "run_shell_command",
++                    "tool_input": {"command": "missing-tool"},
++                    "tool_response": {
++                        "llmContent": {"stdout": long_out, "stderr": "", "returncode": 127},
++                        "returnDisplay": "exit 127",
++                    },
++                },
++                127,
++            ),
++            (
++                "llm_content_json_return_code",
++                {
++                    "session_id": "sess-cosh",
++                    "tool_use_id": "call-cosh-2",
++                    "tool_name": "Bash",
++                    "tool_input": {"command": "./noexec.sh"},
++                    "tool_response": {
++                        "llmContent": json.dumps(
++                            {"stdout": long_out, "stderr": "", "return_code": 126}
++                        ),
++                        "returnDisplay": "exit 126",
++                    },
++                },
++                126,
++            ),
++            (
++                "wrapper_exit_code",
++                {
++                    "session_id": "sess-cosh",
++                    "tool_use_id": "call-cosh-3",
++                    "tool_name": "run_shell_command",
++                    "tool_input": {"command": "missing-tool"},
++                    "tool_response": {
++                        "llmContent": "bash: missing-tool: command not found\n" * 15,
++                        "exit_code": 127,
++                    },
++                },
++                127,
++            ),
++            (
++                "data_exit_code",
++                {
++                    "session_id": "sess-cosh",
++                    "tool_use_id": "call-cosh-4",
++                    "tool_name": "run_shell_command",
++                    "tool_input": {"command": "missing-tool"},
++                    "tool_response": {
++                        "llmContent": "bash: missing-tool: command not found\n" * 15,
++                        "returnDisplay": "exit 127",
++                    },
++                    "exit_code": 127,
++                },
++                127,
++            ),
++        )
++        for name, payload, expected_code in cases:
++            with self.subTest(case=name):
++                req = self._run_post_tool("cosh-ng", payload)
++                self.assertEqual(req["status"], "error")
++                self.assertEqual(req["exit_code"], expected_code)
++
++
++if __name__ == "__main__":
++    unittest.main()

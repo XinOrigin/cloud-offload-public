@@ -1,0 +1,26 @@
+{
+  "item": "w18-sight-resource-gate",
+  "kind": "sight_bench_py",
+  "branch": "fix/sight/reject-invalid-resource-gate-exits",
+  "commit_sha": "b2f998bd94b90b16b160dde9490500351d4ade1d",
+  "base_sha": "863e7b29809a9a3d3be3c0757b24e303cdc81370",
+  "changed_files": [
+    "src/agentsight/scripts/benchmark/single_run/check_resource_limits.py",
+    "src/agentsight/scripts/benchmark/single_run/resource_report.py",
+    "src/agentsight/scripts/benchmark/single_run/resource_run.py",
+    "src/agentsight/scripts/benchmark/tests/test_resource_gate_validation.py"
+  ],
+  "sparse_paths": [
+    "src/agentsight/scripts/benchmark",
+    "src/agentsight/src/bpf"
+  ],
+  "test_files": [
+    "src/agentsight/scripts/benchmark/tests/test_resource_gate_validation.py"
+  ],
+  "changed_py": [
+    "src/agentsight/scripts/benchmark/single_run/check_resource_limits.py",
+    "src/agentsight/scripts/benchmark/single_run/resource_report.py",
+    "src/agentsight/scripts/benchmark/single_run/resource_run.py",
+    "src/agentsight/scripts/benchmark/tests/test_resource_gate_validation.py"
+  ]
+}

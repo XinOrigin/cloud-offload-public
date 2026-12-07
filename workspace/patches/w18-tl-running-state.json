@@ -1,0 +1,26 @@
+{
+  "item": "w18-tl-running-state",
+  "kind": "tokenless_py",
+  "branch": "fix/tokenless/preserve-running-tool-responses",
+  "commit_sha": "9c48542cb71f1f5b88156c4d95a56e415fb037ad",
+  "base_sha": "863e7b29809a9a3d3be3c0757b24e303cdc81370",
+  "changed_files": [
+    "src/tokenless/adapters/tokenless/qwenpaw/plugin.py",
+    "src/tokenless/python/agentscope/src/tokenless_agentscope/_v2.py",
+    "src/tokenless/tests/test_agentscope_middleware.py",
+    "src/tokenless/tests/test_qwenpaw_plugin.py"
+  ],
+  "sparse_paths": [
+    "src/tokenless"
+  ],
+  "test_files": [
+    "src/tokenless/tests/test_agentscope_middleware.py",
+    "src/tokenless/tests/test_qwenpaw_plugin.py"
+  ],
+  "changed_py": [
+    "src/tokenless/adapters/tokenless/qwenpaw/plugin.py",
+    "src/tokenless/python/agentscope/src/tokenless_agentscope/_v2.py",
+    "src/tokenless/tests/test_agentscope_middleware.py",
+    "src/tokenless/tests/test_qwenpaw_plugin.py"
+  ]
+}

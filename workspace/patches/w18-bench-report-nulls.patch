@@ -1,0 +1,984 @@
+diff --git a/benchmark/claweval-runner/scripts/generate_trial_reports.py b/benchmark/claweval-runner/scripts/generate_trial_reports.py
+index a82fca968..c7a41ca80 100644
+--- a/benchmark/claweval-runner/scripts/generate_trial_reports.py
++++ b/benchmark/claweval-runner/scripts/generate_trial_reports.py
+@@ -76,6 +76,22 @@ FAILURE_CATEGORIES = [
+ ]
+ 
+ 
++def _as_text(value: object) -> str:
++    return value if isinstance(value, str) else ""
++
++
++def _prompt_text(value: object) -> str:
++    if isinstance(value, str):
++        return value
++    if isinstance(value, dict):
++        return _as_text(value.get("text"))
++    return ""
++
++
++def _as_str_list(value: object) -> list[str]:
++    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
++
++
+ def load_config(config_path: str | None, args) -> dict:
+     """Load settings from config YAML, with CLI overrides.
+ 
+@@ -92,22 +108,27 @@ def load_config(config_path: str | None, args) -> dict:
+ 
+     if config_path:
+         cfg_file = Path(config_path)
+-        with open(cfg_file) as f:
++        with open(cfg_file, encoding="utf-8") as f:
+             cfg = yaml.safe_load(f) or {}
++        if not isinstance(cfg, dict):
++            cfg = {}
+ 
+-        judge = cfg.get("judge", {})
+-        model = cfg.get("model", {})
+-        dflts = cfg.get("defaults", {})
++        judge = cfg.get("judge")
++        if not isinstance(judge, dict):
++            judge = {}
++        dflts = cfg.get("defaults")
++        if not isinstance(dflts, dict):
++            dflts = {}
+ 
+         # Config dir is under claw-eval/, so paths are relative to its parent
+         claw_eval_dir = cfg_file.parent
+ 
+-        defaults["judge_api_key"] = judge.get("api_key", "")
+-        defaults["judge_base_url"] = judge.get("base_url", "")
+-        defaults["judge_model_id"] = judge.get("model_id", "")
++        defaults["judge_api_key"] = judge.get("api_key") or ""
++        defaults["judge_base_url"] = judge.get("base_url") or ""
++        defaults["judge_model_id"] = judge.get("model_id") or ""
+ 
+-        trace_dir_name = dflts.get("trace_dir", "traces")
+-        tasks_dir_name = dflts.get("tasks_dir", "tasks")
++        trace_dir_name = _as_text(dflts.get("trace_dir")) or "traces"
++        tasks_dir_name = _as_text(dflts.get("tasks_dir")) or "tasks"
+         defaults["trace_dir"] = str(claw_eval_dir / trace_dir_name)
+         defaults["tasks_dir"] = str(claw_eval_dir / tasks_dir_name)
+         # Default output: reports/ sibling to trace_dir
+@@ -165,25 +186,33 @@ def infer_failure_reason(grading: dict, scores: dict, primary_dimensions: list |
+                            only include failures related to these dimensions.
+     """
+     reasons = []
+-    for jc in grading.get("judge_calls", []):
++    judge_calls = grading.get("judge_calls") if isinstance(grading, dict) else []
++    for jc in judge_calls if isinstance(judge_calls, list) else []:
++        if not isinstance(jc, dict):
++            continue
+         score = jc.get("score", 1.0)
+-        reasoning = jc.get("reasoning", "")
+-        rubric = jc.get("rubric_preview", "")[:80]
+-        if score < 0.5:
++        reasoning = _as_text(jc.get("reasoning"))
++        rubric = _as_text(jc.get("rubric_preview"))[:80]
++        if isinstance(score, (int, float)) and not isinstance(score, bool) and score < 0.5:
+             reasons.append({"judge_rubric": rubric, "score": score, "reasoning": reasoning})
+ 
+     # Get all low dimensions
+     all_low_dims = {}
+-    for key, val in scores.items():
+-        if isinstance(val, (int, float)) and val < 0.5 and key not in (
+-            "efficiency_turns", "efficiency_tokens", "efficiency_wall_time_s"
+-        ):
+-            all_low_dims[key] = val
+-    
++    if isinstance(scores, dict):
++        for key, val in scores.items():
++            if (
++                isinstance(val, (int, float))
++                and not isinstance(val, bool)
++                and val < 0.5
++                and key not in ("efficiency_turns", "efficiency_tokens", "efficiency_wall_time_s")
++            ):
++                all_low_dims[key] = val
++
+     # Filter to only primary dimensions if specified
+-    if primary_dimensions:
+-        low_dims = {k: v for k, v in all_low_dims.items() if k in primary_dimensions}
+-        ignored_dims = {k: v for k, v in all_low_dims.items() if k not in primary_dimensions}
++    valid_primary = _as_str_list(primary_dimensions)
++    if valid_primary:
++        low_dims = {k: v for k, v in all_low_dims.items() if k in valid_primary}
++        ignored_dims = {k: v for k, v in all_low_dims.items() if k not in valid_primary}
+         
+         if low_dims:
+             reasons.append({"low_dimension_scores": low_dims})
+@@ -196,30 +225,42 @@ def infer_failure_reason(grading: dict, scores: dict, primary_dimensions: list |
+         if all_low_dims:
+             reasons.append({"low_dimension_scores": all_low_dims})
+ 
+-    reasons.append({"task_score": grading.get("task_score", 0)})
++    reasons.append({"task_score": grading.get("task_score", 0) if isinstance(grading, dict) else 0})
+     return reasons
+ 
+ 
+ def llm_classify_failure(task_info: dict, grading: dict, trace_end: dict,
+                          api_key: str, base_url: str, model_id: str) -> dict:
+     """Use LLM to classify failure category + one-sentence key reason."""
+-    scores = grading.get("scores", {})
+-    task_score = grading.get("task_score", 0)
+-    primary_dimensions = task_info.get("primary_dimensions", [])
++    if not isinstance(task_info, dict):
++        task_info = {}
++    raw_scores = grading.get("scores") if isinstance(grading, dict) else {}
++    scores = raw_scores if isinstance(raw_scores, dict) else {}
++    task_score = grading.get("task_score", 0) if isinstance(grading, dict) else 0
++    primary_dimensions = _as_str_list(task_info.get("primary_dimensions"))
+ 
+     judge_reasons = []
+-    for jc in grading.get("judge_calls", []):
+-        if jc.get("score", 1.0) < 0.5:
++    judge_calls = grading.get("judge_calls") if isinstance(grading, dict) else []
++    for jc in judge_calls if isinstance(judge_calls, list) else []:
++        if not isinstance(jc, dict):
++            continue
++        score = jc.get("score", 1.0)
++        if isinstance(score, (int, float)) and not isinstance(score, bool) and score < 0.5:
+             judge_reasons.append({
+-                "rubric": jc.get("rubric_preview", "")[:100],
+-                "score": jc.get("score"),
+-                "reasoning": jc.get("reasoning", ""),
++                "rubric": _as_text(jc.get("rubric_preview"))[:100],
++                "score": score,
++                "reasoning": _as_text(jc.get("reasoning")),
+             })
+ 
+     # Only include low dimensions that are relevant to this task
+-    all_low_dims = {k: v for k, v in scores.items()
+-                    if isinstance(v, (int, float)) and v < 0.5
+-                    and k not in ("efficiency_turns", "efficiency_tokens", "efficiency_wall_time_s")}
++    all_low_dims = {
++        k: v
++        for k, v in scores.items()
++        if isinstance(v, (int, float))
++        and not isinstance(v, bool)
++        and v < 0.5
++        and k not in ("efficiency_turns", "efficiency_tokens", "efficiency_wall_time_s")
++    }
+     
+     # Filter to only include dimensions that are primary for this task
+     # If task has no primary_dimensions defined, include all low dimensions
+@@ -230,8 +271,14 @@ def llm_classify_failure(task_info: dict, grading: dict, trace_end: dict,
+         low_dims = all_low_dims
+         ignored_dims = {}
+ 
+-    wall_time = trace_end.get("wall_time_s", 0) if trace_end else 0
+-    total_turns = trace_end.get("total_turns", 0) if trace_end else 0
++    raw_wall_time = trace_end.get("wall_time_s") if isinstance(trace_end, dict) else None
++    wall_time = (
++        raw_wall_time
++        if isinstance(raw_wall_time, (int, float)) and not isinstance(raw_wall_time, bool)
++        else 0
++    )
++    raw_turns = trace_end.get("total_turns") if isinstance(trace_end, dict) else None
++    total_turns = raw_turns if raw_turns is not None else 0
+ 
+     # Build dimension relevance note
+     dimension_note = ""
+@@ -244,13 +291,15 @@ def llm_classify_failure(task_info: dict, grading: dict, trace_end: dict,
+             for k, v in ignored_dims.items():
+                 dimension_note += f"  - {k}: {v}\n"
+ 
++    prompt_preview = _prompt_text(task_info.get("prompt"))[:200]
++    rubric_preview = _as_text(task_info.get("judge_rubric"))[:200]
+     prompt = f"""You are analyzing why an AI agent trial failed. Provide a failure classification and a one-sentence key reason.
+ 
+ ## Task Context
+-- Task: {task_info.get('task_id', '')} ({task_info.get('task_name', '')})
+-- Category: {task_info.get('category', '')}
+-- Prompt: {task_info.get('prompt', '')[:200]}
+-- Scoring rubric: {task_info.get('judge_rubric', '')[:200]}
++- Task: {_as_text(task_info.get('task_id'))} ({_as_text(task_info.get('task_name'))})
++- Category: {_as_text(task_info.get('category'))}
++- Prompt: {prompt_preview}
++- Scoring rubric: {rubric_preview}
+ {dimension_note}
+ ## Trial Results
+ - Task score: {task_score}
+@@ -289,7 +338,10 @@ Do NOT include any other text or explanation. Only output the JSON."""
+         text = resp.choices[0].message.content.strip()
+         if text.startswith("```"):
+             text = text.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+-        return json.loads(text)
++        parsed = json.loads(text)
++        if not isinstance(parsed, dict):
++            raise ValueError("LLM response is not a JSON object")
++        return parsed
+     except Exception as e:
+         return {"category": "other", "key_reason_zh": f"LLM error: {str(e)[:100]}"}
+ 
+@@ -303,15 +355,16 @@ def process_one_trace(trace_path: str, settings: dict, task_info_by_id: dict | N
+     task_info = load_task_info(task_id, settings["tasks_dir"], selected=task_info_by_id)
+     grading, trace_end = load_grading_result(trace_path)
+ 
+-    scores = grading.get("scores", {}) if grading else {}
+-    passed = grading.get("passed", False) if grading else False
+-    task_score = grading.get("task_score", 0) if grading else 0
++    raw_scores = grading.get("scores") if isinstance(grading, dict) else {}
++    scores = raw_scores if isinstance(raw_scores, dict) else {}
++    passed = grading.get("passed", False) if isinstance(grading, dict) else False
++    task_score = grading.get("task_score", 0) if isinstance(grading, dict) else 0
+     trial_id = trace_filename.replace(".jsonl", "").rsplit("_", 1)[-1]
+ 
+     report = {
+         "trace_file": trace_filename,
+         "task_id": task_id,
+-        "task_name": task_info.get("task_name", ""),
++        "task_name": _as_text(task_info.get("task_name")),
+         "trial_id": trial_id,
+         "status": "succ" if passed else "fail",
+         "task_score": task_score,
+@@ -324,10 +377,15 @@ def process_one_trace(trace_path: str, settings: dict, task_info_by_id: dict | N
+         return trace_filename, report
+ 
+     if not passed:
+-        primary_dims = task_info.get("primary_dimensions", [])
++        primary_dims = task_info.get("primary_dimensions")
++        if not isinstance(primary_dims, list):
++            primary_dims = []
++        scoring_components = task_info.get("scoring_components")
++        if not isinstance(scoring_components, list):
++            scoring_components = []
+         report["failure_reason"] = infer_failure_reason(grading, scores, primary_dims)
+-        report["task_scoring_components"] = task_info.get("scoring_components", [])
+-        report["task_judge_rubric"] = task_info.get("judge_rubric", "")[:500]
++        report["task_scoring_components"] = scoring_components
++        report["task_judge_rubric"] = _as_text(task_info.get("judge_rubric"))[:500]
+         report["task_primary_dimensions"] = primary_dims
+         if trace_end:
+             report["total_turns"] = trace_end.get("total_turns")
+@@ -396,7 +454,9 @@ def main():
+             succ_count += 1
+         elif report["status"] == "fail":
+             fail_count += 1
+-            fc = report.get("failure_classification", {})
++            fc = report.get("failure_classification")
++            if not isinstance(fc, dict):
++                fc = {}
+             # The exception path also carries key_reason_zh, so a failure sentinel
+             # must not be counted as a valid classification.
+             if str(fc.get("key_reason_zh", "")).startswith("LLM error:"):
+@@ -410,7 +470,7 @@ def main():
+ 
+         out_name = trace_filename.replace(".jsonl", ".json")
+         out_path = os.path.join(output_dir, out_name)
+-        with open(out_path, "w") as f:
++        with open(out_path, "w", encoding="utf-8") as f:
+             json.dump(report, f, indent=2, ensure_ascii=False)
+ 
+         if i % 20 == 0:
+diff --git a/benchmark/claweval-runner/scripts/report_evidence.py b/benchmark/claweval-runner/scripts/report_evidence.py
+index 7d730fd72..c3a251cbc 100644
+--- a/benchmark/claweval-runner/scripts/report_evidence.py
++++ b/benchmark/claweval-runner/scripts/report_evidence.py
+@@ -28,7 +28,7 @@ def load_task_info(task_id: str, tasks_dir: str, *, selected: dict | None = None
+     yaml_path = Path(tasks_dir) / task_id / "task.yaml"
+     if not yaml_path.is_file():
+         return {"task_id": task_id, "error": "task.yaml not found"}
+-    with yaml_path.open() as file:
++    with yaml_path.open(encoding="utf-8") as file:
+         data = yaml.safe_load(file)
+     return project_task(task_id, data)
+ 
+@@ -46,7 +46,8 @@ def index_report_tasks(tasks_dir: str, task_ids: set[str]) -> dict:
+             continue
+         if not isinstance(data, dict):
+             continue
+-        task_id = data.get("task_id", path.parent.name)
++        raw_task_id = data.get("task_id")
++        task_id = path.parent.name if raw_task_id is None else raw_task_id
+         if isinstance(task_id, str) and task_id in task_ids:
+             if task_id in selected:
+                 raise ValueError(f"Multiple task definitions declare {task_id!r}")
+@@ -54,17 +55,34 @@ def index_report_tasks(tasks_dir: str, task_ids: set[str]) -> dict:
+     return selected
+ 
+ 
+-def project_task(task_id: str, data: dict) -> dict[str, Any]:
++def _as_text(value: Any) -> str:
++    return value if isinstance(value, str) else ""
++
++
++def _extract_prompt_text(prompt: Any) -> str:
++    if isinstance(prompt, str):
++        return prompt
++    if isinstance(prompt, dict):
++        return _as_text(prompt.get("text"))
++    return ""
++
++
++def project_task(task_id: str, data: dict[str, Any] | None) -> dict[str, Any]:
++    if not isinstance(data, dict):
++        data = {}
++    declared_id = data.get("task_id")
++    scoring_components = data.get("scoring_components")
++    primary_dimensions = data.get("primary_dimensions")
+     return {
+-        "task_id": data.get("task_id", task_id),
+-        "task_name": data.get("task_name", ""),
+-        "category": data.get("category", ""),
+-        "difficulty": data.get("difficulty", ""),
+-        "prompt": data.get("prompt", {}).get("text", "")[:300],
+-        "scoring_components": data.get("scoring_components", []),
+-        "judge_rubric": data.get("judge_rubric", ""),
+-        "reference_solution": data.get("reference_solution", "")[:300],
+-        "primary_dimensions": data.get("primary_dimensions", []),
++        "task_id": declared_id if isinstance(declared_id, str) and declared_id else task_id,
++        "task_name": _as_text(data.get("task_name")),
++        "category": _as_text(data.get("category")),
++        "difficulty": _as_text(data.get("difficulty")),
++        "prompt": _extract_prompt_text(data.get("prompt"))[:300],
++        "scoring_components": scoring_components if isinstance(scoring_components, list) else [],
++        "judge_rubric": _as_text(data.get("judge_rubric")),
++        "reference_solution": _as_text(data.get("reference_solution"))[:300],
++        "primary_dimensions": primary_dimensions if isinstance(primary_dimensions, list) else [],
+     }
+ 
+ 
+@@ -74,9 +92,11 @@ def load_grading_result(
+     """Read the last grading and trace-end events independently from JSONL."""
+     grading = None
+     trace_end = None
+-    with open(trace_path) as file:
++    with open(trace_path, encoding="utf-8") as file:
+         for line in file:
+             event = json.loads(line)
++            if not isinstance(event, dict):
++                continue
+             if event.get("type") == "grading_result":
+                 grading = event
+             if event.get("type") == "trace_end":
+diff --git a/benchmark/claweval-runner/scripts/report_formatting.py b/benchmark/claweval-runner/scripts/report_formatting.py
+index 5d9db8514..b75f1060f 100644
+--- a/benchmark/claweval-runner/scripts/report_formatting.py
++++ b/benchmark/claweval-runner/scripts/report_formatting.py
+@@ -20,8 +20,12 @@ import os
+ from typing import Any
+ 
+ 
+-def classification_error(report: dict[str, Any]) -> str | None:
+-    classification = report.get("failure_classification") or {}
++def classification_error(report: dict[str, Any] | None) -> str | None:
++    if not isinstance(report, dict):
++        return None
++    classification = report.get("failure_classification")
++    if not isinstance(classification, dict):
++        return None
+     reason = classification.get("key_reason_zh")
+     if (
+         classification.get("category") == "other"
+@@ -38,29 +42,31 @@ def extract_failure_info(report: dict[str, Any] | None) -> str:
+     Returns formatted string: 'category | key_reason_zh' for failed trials,
+     '-' for passed trials, 'N/A' if no report.
+     """
+-    if not report:
++    if not isinstance(report, dict) or not report:
+         return "N/A"
+     if report.get("status") == "succ":
+         return "-"
+     error = classification_error(report)
+     if error:
+         return f"Classification unavailable | {error}"
+-    fc = report.get("failure_classification", {})
+-    category = fc.get("category", "")
+-    reason = fc.get("key_reason_zh", "")
++    fc = report.get("failure_classification")
++    if not isinstance(fc, dict):
++        fc = {}
++    category = fc.get("category") or ""
++    reason = fc.get("key_reason_zh") or ""
+     if category and reason:
+         result = f"{category} | {reason}"
+     elif category:
+-        result = category
++        result = str(category)
+     elif reason:
+-        result = reason
++        result = str(reason)
+     else:
+-        reasons = report.get("failure_reason", [])
+-        if reasons:
++        reasons = report.get("failure_reason")
++        if isinstance(reasons, list) and reasons:
+             snippets = []
+             for r in reasons:
+                 if isinstance(r, dict):
+-                    msg = r.get("reasoning", r.get("message", ""))
++                    msg = r.get("reasoning") or r.get("message") or ""
+                     if msg:
+                         snippets.append(str(msg)[:80])
+             result = "; ".join(snippets[:2]) if snippets else "unknown"
+@@ -70,13 +76,22 @@ def extract_failure_info(report: dict[str, Any] | None) -> str:
+     return result
+ 
+ 
+-def extract_trial_hash(trace_field: str) -> str:
++def _normalize_trace_path(value: Any) -> str:
++    if isinstance(value, os.PathLike):
++        value = os.fspath(value)
++    return value if isinstance(value, str) else ""
++
++
++def extract_trial_hash(trace_field: str | os.PathLike[str] | None) -> str:
+     """Extract the hash part from a trace field.
+ 
+     E.g. 'traces/.../M001_clock_8a61ea06.jsonl' -> '8a61ea06'
+     Or 'M001_clock_8a61ea06.jsonl' -> '8a61ea06'
+     """
+-    base = os.path.basename(trace_field).replace(".jsonl", "")
++    trace_path = _normalize_trace_path(trace_field)
++    if not trace_path:
++        return ""
++    base = os.path.basename(trace_path).replace(".jsonl", "")
+     parts = base.rsplit("_", 1)
+     return parts[1] if len(parts) == 2 else ""
+ 
+@@ -94,13 +109,45 @@ def fmt(val: Any) -> str:
+     return str(val)
+ 
+ 
++def _has_error_diagnostics(data: list[dict[str, Any]]) -> bool:
++    for task in data:
++        if task.get("error"):
++            return True
++        trials = task.get("trials")
++        if isinstance(trials, list) and any(
++            isinstance(trial, dict) and trial.get("error") for trial in trials
++        ):
++            return True
++    return False
++
++
++def _trial_failure_info(
++    trial: dict[str, Any],
++    task: dict[str, Any],
++    report: dict[str, Any] | None,
++) -> str:
++    if report:
++        info = extract_failure_info(report)
++        if info not in ("N/A", "unknown"):
++            return info
++    trial_error = trial.get("error")
++    if trial_error:
++        return str(trial_error)
++    if report:
++        return extract_failure_info(report)
++    task_error = task.get("error")
++    if task_error and not trial.get("passed"):
++        return str(task_error)
++    return extract_failure_info(None)
++
++
+ def build_table(
+     data: list[dict[str, Any]], reports: dict[str, dict[str, Any]] | None = None
+ ) -> list[list[str]]:
+     # Sort tasks alphabetically by task_id
+     sorted_data = sorted(data, key=lambda t: t["task_id"])
+ 
+-    has_reports = bool(reports) or any(task.get("error") and not task.get("trials") for task in data)
++    has_reports = bool(reports) or _has_error_diagnostics(data)
+ 
+     # Column headers
+     trial_cols = [
+@@ -131,14 +178,19 @@ def build_table(
+ 
+     for task in sorted_data:
+         task_id = task["task_id"]
+-        task_name = task.get("task_name", "")
+-        difficulty = task.get("difficulty", "")
++        task_name = task.get("task_name") if task.get("task_name") is not None else ""
++        difficulty = task.get("difficulty") if task.get("difficulty") is not None else ""
+         avg_score = task.get("avg_score")
+         pass_at_1 = task.get("pass_at_1")
+         pass_hat_k = task.get("pass_hat_k")
+         avg_passed = task.get("avg_passed")
+ 
+-        trials = task.get("trials", [])
++        raw_trials = task.get("trials")
++        trials = (
++            [trial for trial in raw_trials if isinstance(trial, dict)]
++            if isinstance(raw_trials, list)
++            else []
++        )
+         if not trials and task.get("error"):
+             # Native worker failures have no trial record. Retain the task
+             # and diagnostic without inventing a trial ID, score or usage.
+@@ -147,13 +199,20 @@ def build_table(
+             row[header.index("Overall")] = "ERROR"
+             row[header.index("Failure Reason")] = str(task["error"])
+             rows.append(row)
++        all_trials_errored = bool(trials) and all(trial.get("error") for trial in trials)
++        task_errored = all_trials_errored or (
++            bool(task.get("error")) and not any(trial.get("passed") for trial in trials)
++        )
+         for i, trial in enumerate(trials, 1):
+-            trace_field = trial.get("trace", "")
++            trace_field = _normalize_trace_path(trial.get("trace")) or _normalize_trace_path(
++                trial.get("trace_file")
++            )
+             trace_basename = os.path.basename(trace_field) if trace_field else ""
+             trial_hash = extract_trial_hash(trace_field)
+             # Look up report by basename (e.g. M001_clock_xxxx.jsonl)
+-            report = reports.get(trace_basename) if reports else None
+-            failure_info = extract_failure_info(report) if has_reports else ""
++            report = reports.get(trace_basename) if reports and trace_basename else None
++            failure_info = _trial_failure_info(trial, task, report) if has_reports else ""
++            overall_cell = ("ERROR" if task_errored else fmt(avg_passed)) if i == 1 else ""
+ 
+             row = [
+                 task_id if i == 1 else "",  # only show task_id on first sub-row
+@@ -176,7 +235,7 @@ def build_table(
+                 fmt(avg_score) if i == 1 else "",
+                 fmt(pass_at_1) if i == 1 else "",
+                 fmt(pass_hat_k) if i == 1 else "",
+-                fmt(avg_passed) if i == 1 else "",
++                overall_cell,
+             ]
+             if has_reports:
+                 row.append(failure_info)
+diff --git a/benchmark/claweval-runner/tests/test_report_evidence_validation.py b/benchmark/claweval-runner/tests/test_report_evidence_validation.py
+new file mode 100644
+index 000000000..8e201cd62
+--- /dev/null
++++ b/benchmark/claweval-runner/tests/test_report_evidence_validation.py
+@@ -0,0 +1,434 @@
++# Copyright 2026 Alibaba Cloud
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#     http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Offline unit tests for null/non-string field handling in report scripts."""
++
++import importlib.util
++import json
++import sys
++import types
++from pathlib import Path
++from typing import Any
++
++import pytest
++import yaml
++
++SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
++
++
++def _load_script(name: str, module_name: str) -> Any:
++    spec = importlib.util.spec_from_file_location(module_name, SCRIPTS / f"{name}.py")
++    assert spec is not None and spec.loader is not None
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
++
++
++def _fake_llm_client(answers: list[str], captured: list[str] | None = None) -> Any:
++    it = iter(answers)
++
++    def create(**kwargs: Any) -> Any:
++        if captured is not None:
++            captured.append(kwargs["messages"][0]["content"])
++        msg = types.SimpleNamespace(content=next(it))
++        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=msg)])
++
++    return types.SimpleNamespace(
++        chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create))
++    )
++
++
++@pytest.fixture
++def report_evidence(monkeypatch: pytest.MonkeyPatch) -> Any:
++    monkeypatch.syspath_prepend(str(SCRIPTS))
++    return _load_script("report_evidence", "validation_report_evidence")
++
++
++@pytest.fixture
++def report_formatting(monkeypatch: pytest.MonkeyPatch) -> Any:
++    monkeypatch.syspath_prepend(str(SCRIPTS))
++    return _load_script("report_formatting", "validation_report_formatting")
++
++
++@pytest.fixture
++def trial_reports(monkeypatch: pytest.MonkeyPatch) -> Any:
++    openai = types.ModuleType("openai")
++    openai.OpenAI = object
++    monkeypatch.setitem(sys.modules, "openai", openai)
++    monkeypatch.syspath_prepend(str(SCRIPTS))
++    evidence = _load_script("report_evidence", "report_evidence")
++    monkeypatch.setitem(sys.modules, "report_evidence", evidence)
++    return _load_script("generate_trial_reports", "validation_generate_trial_reports")
++
++
++def test_project_task_supports_plain_string_prompt_and_utf8_yaml(
++    report_evidence: Any, tmp_path: Path
++) -> None:
++    task_dir = tmp_path / "T100"
++    task_dir.mkdir()
++    long_prompt, long_solution = "请分析报告内容 " * 60, "解决方案 " * 90
++    payload = {
++        "task_id": "T100", "task_name": "中文任务", "category": "ops", "difficulty": "medium",
++        "prompt": long_prompt, "judge_rubric": "核对关键指标", "reference_solution": long_solution,
++        "scoring_components": [{"name": "completion", "weight": 1.0}],
++        "primary_dimensions": ["completion"],
++    }
++    (task_dir / "task.yaml").write_text(
++        yaml.safe_dump(payload, allow_unicode=True), encoding="utf-8"
++    )
++    info = report_evidence.load_task_info("T100", str(tmp_path))
++    assert info["task_id"] == "T100" and info["task_name"] == "中文任务"
++    assert info["prompt"] == long_prompt[:300]
++    assert info["reference_solution"] == long_solution[:300]
++    assert info["judge_rubric"] == "核对关键指标" and info["primary_dimensions"] == ["completion"]
++
++
++@pytest.mark.parametrize(
++    "raw_prompt", [None, {"text": None}, {"text": 123}, 42, ["list-prompt"], True]
++)
++def test_project_task_handles_null_and_non_dict_prompt(
++    report_evidence: Any, raw_prompt: Any
++) -> None:
++    raw = {
++        "task_id": None, "task_name": None, "category": None, "difficulty": None,
++        "prompt": raw_prompt, "scoring_components": None, "judge_rubric": None,
++        "reference_solution": None, "primary_dimensions": None,
++    }
++    assert report_evidence.project_task("T101", raw) == {
++        "task_id": "T101", "task_name": "", "category": "", "difficulty": "",
++        "prompt": "", "scoring_components": [], "judge_rubric": "",
++        "reference_solution": "", "primary_dimensions": [],
++    }
++
++
++def test_project_task_handles_non_string_fields_and_empty_yaml(
++    report_evidence: Any, tmp_path: Path
++) -> None:
++    projected = report_evidence.project_task(
++        "T102",
++        {
++            "prompt": {"text": "ok"}, "reference_solution": 12345,
++            "judge_rubric": ["not", "a", "string"],
++            "scoring_components": "invalid", "primary_dimensions": "invalid",
++        },
++    )
++    assert projected["prompt"] == "ok" and projected["reference_solution"] == ""
++    assert projected["judge_rubric"] == ""
++    assert projected["scoring_components"] == [] and projected["primary_dimensions"] == []
++
++    empty_dir = tmp_path / "T_empty"
++    empty_dir.mkdir()
++    (empty_dir / "task.yaml").write_text("", encoding="utf-8")
++    empty_info = report_evidence.load_task_info("T_empty", str(tmp_path))
++    assert empty_info["task_id"] == "T_empty" and empty_info["prompt"] == ""
++    assert empty_info["reference_solution"] == ""
++
++    null_id_dir = tmp_path / "T_null_id"
++    null_id_dir.mkdir()
++    (null_id_dir / "task.yaml").write_text("task_id: null\ntask_name: Fallback\n", encoding="utf-8")
++    indexed = report_evidence.index_report_tasks(str(tmp_path), {"T_null_id"})
++    assert indexed["T_null_id"]["task_name"] == "Fallback"
++
++
++def test_load_grading_result_reads_utf8_and_skips_non_dict_events(
++    report_evidence: Any, tmp_path: Path
++) -> None:
++    trace = tmp_path / "T103_abcd1234.jsonl"
++    grading = {"type": "grading_result", "passed": True, "reasoning": "通过"}
++    trace_end = {"type": "trace_end", "total_turns": 3, "wall_time_s": 1.5}
++    lines = ["null", '["list"]', json.dumps(grading, ensure_ascii=False), json.dumps(trace_end)]
++    trace.write_text("\n".join(lines) + "\n", encoding="utf-8")
++    assert report_evidence.load_grading_result(str(trace)) == (grading, trace_end)
++
++
++@pytest.mark.parametrize(
++    "trace_field, expected",
++    [
++        (None, ""), ("", ""), (123, ""), (["traces/T001_abc.jsonl"], ""),
++        ("single.jsonl", ""), ("traces/run/M001_clock_8a61ea06.jsonl", "8a61ea06"),
++        ("M001_clock_8a61ea06.jsonl", "8a61ea06"),
++        (Path("traces/M001_clock_8a61ea06.jsonl"), "8a61ea06"),
++    ],
++)
++def test_extract_trial_hash_validates_input_type(
++    report_formatting: Any, trace_field: Any, expected: str
++) -> None:
++    assert report_formatting.extract_trial_hash(trace_field) == expected
++
++
++def test_build_table_handles_null_trace_and_null_trials(report_formatting: Any) -> None:
++    data = [
++        {
++            "task_id": "T001", "task_name": None, "difficulty": None,
++            "avg_score": 0.5, "avg_passed": False,
++            "trials": [
++                {"trace": None, "task_score": 0.5, "passed": False},
++                {"trace": 999, "task_score": 0.5, "passed": False},
++            ],
++        },
++        {"task_id": "T002", "task_name": "Worker fail", "trials": None, "error": "worker crashed"},
++    ]
++    rows = report_formatting.build_table(data)
++    h = rows[0]
++    assert h[-1] == "Failure Reason" and len(rows) == 4
++    assert rows[1][:3] == ["T001", "", ""]
++    assert rows[1][h.index("Trial ID")] == "" and rows[2][h.index("Trial ID")] == ""
++    assert rows[3][0] == "T002" and rows[3][h.index("Overall")] == "ERROR"
++    assert rows[3][h.index("Failure Reason")] == "worker crashed"
++
++
++def test_build_table_surfaces_ce_runner_all_errored_trials(report_formatting: Any) -> None:
++    data = [
++        {
++            "task_id": "T010", "task_name": "Sandbox run", "difficulty": "medium",
++            "avg_score": 0.0, "pass_at_1": 0.0, "pass_hat_k": 0.0, "avg_passed": False,
++            "error": "agent failed: gateway timeout",
++            "trials": [
++                {
++                    "trial": 1, "task_score": 0.0, "passed": False,
++                    "error": "agent failed: gateway timeout", "trace_file": None, "wall_time_s": 12.5,
++                },
++                {
++                    "trial": 2, "task_score": 0.0, "passed": False,
++                    "error": "fixture missing: invoice.pdf", "trace_file": None, "wall_time_s": 0.0,
++                },
++            ],
++        }
++    ]
++    rows = report_formatting.build_table(data)
++    h = rows[0]
++    assert len(h) == 22 and h[-1] == "Failure Reason" and len(rows) == 3
++    assert rows[1][0] == "T010" and rows[1][h.index("Trial ID")] == ""
++    assert rows[1][h.index("Overall")] == "ERROR"
++    assert rows[1][h.index("Failure Reason")] == "agent failed: gateway timeout"
++    assert rows[2][0] == "" and rows[2][h.index("Overall")] == ""
++    assert rows[2][h.index("Failure Reason")] == "fixture missing: invoice.pdf"
++
++
++def test_build_table_surfaces_partial_trial_error_preserving_passing_trial(
++    report_formatting: Any,
++) -> None:
++    data = [
++        {
++            "task_id": "T020", "task_name": "Mixed task", "difficulty": "easy",
++            "avg_score": 0.9, "pass_at_1": 0.5, "pass_hat_k": 0.25, "avg_passed": True,
++            "error": None,
++            "trials": [
++                {
++                    "trial": 1, "trace_file": "traces/T020_abcd1234.jsonl",
++                    "task_score": 0.9, "passed": True, "error": None,
++                },
++                {
++                    "trial": 2, "trace_file": None, "task_score": 0.0,
++                    "passed": False, "error": "agent failed: session_file_missing",
++                },
++            ],
++        }
++    ]
++    rows = report_formatting.build_table(data)
++    h = rows[0]
++    assert h[-1] == "Failure Reason"
++    assert rows[1][h.index("Trial ID")] == "abcd1234" and rows[1][h.index("Passed")] == "Y"
++    assert rows[1][h.index("Overall")] == "Y" and rows[1][h.index("Failure Reason")] == "N/A"
++    assert rows[2][h.index("Trial ID")] == "" and rows[2][h.index("Passed")] == "N"
++    assert rows[2][h.index("Failure Reason")] == "agent failed: session_file_missing"
++
++    rows_rep = report_formatting.build_table(data, {"T020_abcd1234.jsonl": {"status": "succ"}})
++    assert rows_rep[1][h.index("Failure Reason")] == "-"
++    assert rows_rep[2][h.index("Failure Reason")] == "agent failed: session_file_missing"
++
++
++def test_build_table_clean_passing_batch_keeps_21_columns(report_formatting: Any) -> None:
++    data = [
++        {
++            "task_id": "T030", "task_name": "Clean", "difficulty": "easy",
++            "avg_score": 1.0, "avg_passed": True, "error": None,
++            "trials": [{"trace": "traces/T030_deadbeef.jsonl", "task_score": 1.0, "passed": True}],
++        }
++    ]
++    rows = report_formatting.build_table(data)
++    assert len(rows[0]) == 21 and "Failure Reason" not in rows[0]
++    assert rows[1][rows[0].index("Trial ID")] == "deadbeef"
++    assert rows[1][rows[0].index("Overall")] == "Y"
++
++
++def test_extract_failure_info_handles_null_classification_and_reasons(
++    report_formatting: Any,
++) -> None:
++    assert (
++        report_formatting.extract_failure_info(
++            {"status": "fail", "failure_classification": None, "failure_reason": None}
++        )
++        == "unknown"
++    )
++    assert (
++        report_formatting.extract_failure_info(
++            {
++                "status": "fail", "failure_classification": None,
++                "failure_reason": [{"reasoning": None, "message": "fallback detail"}],
++            }
++        )
++        == "fallback detail"
++    )
++    assert report_formatting.extract_failure_info({"status": "succ"}) == "-"
++    assert report_formatting.extract_failure_info(None) == "N/A"
++
++
++def test_process_one_trace_and_llm_classify_handle_null_rubric_and_prompt(
++    trial_reports: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    tasks_dir = tmp_path / "tasks"
++    task_dir = tasks_dir / "T200"
++    task_dir.mkdir(parents=True)
++    task_doc = {
++        "task_id": "T200", "task_name": "空评分标准任务",
++        "prompt": "Plain string prompt for task T200",
++        "judge_rubric": None, "reference_solution": None,
++        "primary_dimensions": None, "scoring_components": None,
++    }
++    (task_dir / "task.yaml").write_text(
++        yaml.safe_dump(task_doc, allow_unicode=True), encoding="utf-8"
++    )
++    trace = tmp_path / "T200_1234abcd.jsonl"
++    grading = {
++        "type": "grading_result", "passed": False, "task_score": 0.2,
++        "scores": {"completion": 0.2},
++        "judge_calls": [
++            {"score": 0.1, "rubric_preview": None, "reasoning": None},
++            {"score": None, "rubric_preview": "ignored"},
++        ],
++    }
++    trace.write_text(
++        json.dumps(grading)
++        + "\n"
++        + json.dumps({"type": "trace_end", "wall_time_s": None, "total_turns": None})
++        + "\n",
++        encoding="utf-8",
++    )
++
++    captured: list[str] = []
++    answer = json.dumps({"category": "tool_error", "key_reason_zh": "工具调用失败"}, ensure_ascii=False)
++    monkeypatch.setattr(
++        trial_reports, "get_llm_client", lambda *a: _fake_llm_client([answer, answer], captured)
++    )
++    settings = {
++        "tasks_dir": str(tasks_dir), "judge_api_key": "offline-key",
++        "judge_base_url": "", "judge_model_id": "offline-judge",
++    }
++    filename, report = trial_reports.process_one_trace(str(trace), settings)
++    assert filename == "T200_1234abcd.jsonl" and report["status"] == "fail"
++    assert report["task_judge_rubric"] == "" and report["task_primary_dimensions"] == []
++    assert report["task_scoring_components"] == []
++    assert report["failure_classification"] == {"category": "tool_error", "key_reason_zh": "工具调用失败"}
++    assert captured and "Plain string prompt for task T200" in captured[0]
++
++    raw_info = {
++        "task_id": "T200", "task_name": None, "prompt": None,
++        "judge_rubric": None, "primary_dimensions": None, "scoring_components": None,
++    }
++    _, injected = trial_reports.process_one_trace(str(trace), settings, task_info_by_id={"T200": raw_info})
++    assert injected["task_name"] == "" and injected["task_judge_rubric"] == ""
++
++
++def test_llm_classify_failure_non_string_fields_and_non_dict_llm_response(
++    trial_reports: Any, monkeypatch: pytest.MonkeyPatch
++) -> None:
++    client = _fake_llm_client(['{"category": "other", "key_reason_zh": "原因"}', "null"])
++    monkeypatch.setattr(trial_reports, "get_llm_client", lambda *a: client)
++    task_info = {
++        "task_id": "T201", "task_name": None, "category": None,
++        "prompt": {"text": "dict prompt text"}, "judge_rubric": 42,
++        "primary_dimensions": ["completion", None],
++    }
++    grading = {
++        "task_score": 0.0, "scores": {"completion": 0.0},
++        "judge_calls": [{"score": 0.0, "rubric_preview": 99, "reasoning": None}],
++    }
++    ok = trial_reports.llm_classify_failure(
++        task_info, grading, {"wall_time_s": None, "total_turns": None}, "k", "", "m"
++    )
++    assert ok == {"category": "other", "key_reason_zh": "原因"}
++    bad = trial_reports.llm_classify_failure(task_info, grading, None, "k", "", "m")
++    assert bad["category"] == "other" and bad["key_reason_zh"].startswith("LLM error:")
++
++
++def test_load_config_utf8_and_null_sections(trial_reports: Any, tmp_path: Path) -> None:
++    cfg_path = tmp_path / "config.yaml"
++    cfg_path.write_text("# 中文注释\njudge: null\ndefaults: null\n", encoding="utf-8")
++    args = types.SimpleNamespace(
++        trace_dir=None, tasks_dir=None, output_dir=None,
++        judge_model=None, judge_base_url=None, judge_api_key=None,
++    )
++    settings = trial_reports.load_config(str(cfg_path), args)
++    assert settings["judge_api_key"] == "" and settings["judge_model_id"] == ""
++    assert settings["trace_dir"] == str(tmp_path / "traces")
++    assert settings["tasks_dir"] == str(tmp_path / "tasks")
++    assert settings["output_dir"] == str(tmp_path / "reports")
++
++
++def test_main_writes_utf8_reports_and_truncates_valid_rubric(
++    trial_reports: Any,
++    tmp_path: Path,
++    monkeypatch: pytest.MonkeyPatch,
++    capsys: pytest.CaptureFixture[str],
++) -> None:
++    tasks_dir, traces_dir, output_dir = tmp_path / "tasks", tmp_path / "traces", tmp_path / "out"
++    traces_dir.mkdir()
++    long_rubric = "评分标准" * 200
++    t_dir = tasks_dir / "T202"
++    t_dir.mkdir(parents=True)
++    task_doc = {
++        "task_id": "T202", "task_name": "完整报告测试", "prompt": "中文提示",
++        "judge_rubric": long_rubric, "primary_dimensions": ["completion"],
++    }
++    (t_dir / "task.yaml").write_text(
++        yaml.safe_dump(task_doc, allow_unicode=True), encoding="utf-8"
++    )
++    (traces_dir / "T202_aaaa1111.jsonl").write_text(
++        json.dumps(
++            {
++                "type": "grading_result", "passed": False, "task_score": 0.1,
++                "scores": {"completion": 0.1}, "judge_calls": [],
++            }
++        )
++        + "\n",
++        encoding="utf-8",
++    )
++    (traces_dir / "T202_bbbb2222.jsonl").write_text(
++        json.dumps(
++            {"type": "grading_result", "passed": True, "task_score": 1.0, "scores": {"completion": 1.0}}
++        )
++        + "\n",
++        encoding="utf-8",
++    )
++    ans = json.dumps({"category": "incorrect_execution", "key_reason_zh": "结果不完整"}, ensure_ascii=False)
++    monkeypatch.setattr(trial_reports, "get_llm_client", lambda *a: _fake_llm_client([ans]))
++    monkeypatch.setattr(
++        sys,
++        "argv",
++        [
++            "generate_trial_reports.py", "--trace-dir", str(traces_dir),
++            "--tasks-dir", str(tasks_dir), "--output-dir", str(output_dir),
++            "--judge-model", "offline-judge", "--judge-api-key", "offline-key",
++        ],
++    )
++    trial_reports.main()
++    stdout = capsys.readouterr().out
++    assert "Done: 1 succ, 1 fail, 0 error" in stdout
++    assert "LLM classification: 1 ok, 0 errors" in stdout
++    failed = json.loads((output_dir / "T202_aaaa1111.json").read_text(encoding="utf-8"))
++    passed = json.loads((output_dir / "T202_bbbb2222.json").read_text(encoding="utf-8"))
++    assert failed["task_name"] == "完整报告测试" and failed["task_judge_rubric"] == long_rubric[:500]
++    assert failed["failure_classification"]["key_reason_zh"] == "结果不完整"
++    assert passed["status"] == "succ" and "failure_classification" not in passed

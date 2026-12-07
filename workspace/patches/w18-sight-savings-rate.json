@@ -1,0 +1,20 @@
+{
+  "item": "w18-sight-savings-rate",
+  "kind": "sight_ts",
+  "branch": "fix/sight/bound-compounded-savings-rate-svg",
+  "commit_sha": "924461fd73e6c6c08e57ca2c7601a1ed03db8449",
+  "base_sha": "863e7b29809a9a3d3be3c0757b24e303cdc81370",
+  "changed_files": [
+    "src/agentsight/dashboard/src/pages/TokenSavingsPage.tsx",
+    "src/agentsight/dashboard/src/utils/savings.ts",
+    "src/agentsight/dashboard/src/utils/savingsSort.ts",
+    "src/agentsight/dashboard/tests/token-savings-rate-regression.test.cjs"
+  ],
+  "sparse_paths": [
+    "src/agentsight/dashboard"
+  ],
+  "test_files": [
+    "src/agentsight/dashboard/tests/token-savings-rate-regression.test.cjs"
+  ],
+  "changed_py": []
+}

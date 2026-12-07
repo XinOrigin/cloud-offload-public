@@ -1,0 +1,283 @@
+diff --git a/src/tokenless/adapters/tokenless/qwenpaw/plugin.py b/src/tokenless/adapters/tokenless/qwenpaw/plugin.py
+index ca03f3cfb..9e5c23efd 100755
+--- a/src/tokenless/adapters/tokenless/qwenpaw/plugin.py
++++ b/src/tokenless/adapters/tokenless/qwenpaw/plugin.py
+@@ -357,6 +357,9 @@ class TokenlessMiddleware(MiddlewareBase):
+         attribution: Any,
+         command: str | None,
+     ) -> ToolResponse:
++        if response.state == ToolResultState.RUNNING:
++            return response
++
+         from anolisa_tokenless import (
+             ContentOrigin,
+             OutputOptimization,
+@@ -372,7 +375,14 @@ class TokenlessMiddleware(MiddlewareBase):
+             ToolResultState.ERROR: ToolResultStatus.ERROR,
+             ToolResultState.INTERRUPTED: ToolResultStatus.INTERRUPTED,
+             ToolResultState.DENIED: ToolResultStatus.DENIED,
+-        }[response.state]
++        }.get(response.state)
++        if status is None:
++            logger.warning(
++                "tokenless: skipping post_tool for %s with unrecognized state %r",
++                tool_name,
++                response.state,
++            )
++            return response
+         # Recoverable compression needs the static retrieve tool; RTK output
+         # and failed results stay lossless-only, as in tokenless_agentscope.
+         recovery = (
+diff --git a/src/tokenless/python/agentscope/src/tokenless_agentscope/_v2.py b/src/tokenless/python/agentscope/src/tokenless_agentscope/_v2.py
+index d77dd9db6..89ff3439e 100644
+--- a/src/tokenless/python/agentscope/src/tokenless_agentscope/_v2.py
++++ b/src/tokenless/python/agentscope/src/tokenless_agentscope/_v2.py
+@@ -347,7 +347,18 @@ class TokenlessMiddleware(MiddlewareBase):
+         attribution: Attribution,
+         command: str | None,
+     ) -> ToolResponse:
++        if response.state == ToolResultState.RUNNING:
++            return response
+         status = self._status(response.state)
++        if status is None:
++            logger.warning(
++                "tokenless: skipping post_tool for %s with unrecognized state %r "
++                "(tool_use_id=%r)",
++                tool_name,
++                response.state,
++                attribution.tool_use_id,
++            )
++            return response
+         replacements: dict[int, TextBlock] = {}
+         extra_context: str | None = None
+         for index, block in enumerate(response.content):
+@@ -410,13 +421,13 @@ class TokenlessMiddleware(MiddlewareBase):
+             ) from error
+ 
+     @staticmethod
+-    def _status(state: ToolResultState) -> ToolResultStatus:
++    def _status(state: ToolResultState) -> ToolResultStatus | None:
+         return {
+             ToolResultState.SUCCESS: ToolResultStatus.SUCCESS,
+             ToolResultState.ERROR: ToolResultStatus.ERROR,
+             ToolResultState.INTERRUPTED: ToolResultStatus.INTERRUPTED,
+             ToolResultState.DENIED: ToolResultStatus.DENIED,
+-        }[state]
++        }.get(state)
+ 
+ 
+ class TokenlessAgentScope:
+diff --git a/src/tokenless/tests/test_agentscope_middleware.py b/src/tokenless/tests/test_agentscope_middleware.py
+index 3ef8e116a..e57f0327c 100755
+--- a/src/tokenless/tests/test_agentscope_middleware.py
++++ b/src/tokenless/tests/test_agentscope_middleware.py
+@@ -540,6 +540,97 @@ class MiddlewareTest(unittest.IsolatedAsyncioTestCase):
+         self.assertEqual(observed[0].output_optimization, core.OutputOptimization.RTK)
+         self.assertEqual(observed[0].command, "rtk grep needle file.txt")
+ 
++    async def test_acting_preserves_running_tool_responses_before_final_success(self) -> None:
++        self.middleware.config = replace(self.middleware.config, rtk_enabled=True)
++
++        async def pre_tool(request):
++            return core.PreToolResponse(
++                arguments={**request.arguments, "command": "rtk pytest"},
++                action=core.PreToolAction.REPLACE_ARGUMENTS,
++                output_optimization=core.OutputOptimization.RTK,
++            )
++
++        observed = []
++
++        async def post_tool(request):
++            observed.append(request)
++            return _post_response("short final")
++
++        self.middleware.sdk.pre_tool = pre_tool
++        self.middleware.sdk.post_tool = post_tool
++        source = _Call("call-stream", "shell", json.dumps({"command": "pytest"}))
++        running_1 = _ToolResponse([_TextBlock("step 1")], state=_ResultState.RUNNING)
++        running_2 = _ToolResponse([_TextBlock("step 2")], state=_ResultState.RUNNING)
++        final = _ToolResponse([_TextBlock("long " * 100)], state=_ResultState.SUCCESS)
++
++        async def next_handler(**_kwargs):
++            yield running_1
++            yield running_2
++            yield final
++
++        with self.assertNoLogs("tokenless_agentscope._v2", level="WARNING"):
++            output = await _collect(
++                self.middleware.on_acting(self.agent, {"tool_call": source}, next_handler)
++            )
++
++        self.assertEqual(len(output), 3)
++        self.assertIs(output[0], running_1)
++        self.assertEqual(output[0].content, [_TextBlock("step 1")])
++        self.assertEqual(output[0].state, _ResultState.RUNNING)
++        self.assertIs(output[1], running_2)
++        self.assertEqual(output[1].content, [_TextBlock("step 2")])
++        self.assertEqual(output[1].state, _ResultState.RUNNING)
++        self.assertEqual(output[2].content, [_TextBlock("short final")])
++        self.assertEqual(output[2].state, _ResultState.SUCCESS)
++        self.assertEqual(final.content, [_TextBlock("long " * 100)])
++        self.assertEqual(len(observed), 1)
++        self.assertEqual(observed[0].status, core.ToolResultStatus.SUCCESS)
++        self.assertEqual(observed[0].output_optimization, core.OutputOptimization.RTK)
++        self.assertEqual(observed[0].command, "rtk pytest")
++        self.assertEqual(observed[0].attribution.tool_use_id, "call-stream")
++        self.assertEqual(self.middleware._post_tool_failures, 0)
++
++    async def test_after_response_preserves_running_and_unrecognized_states(self) -> None:
++        async def post_tool(_request):
++            raise AssertionError(
++                "post_tool must not run for non-terminal or unrecognized states"
++            )
++
++        self.middleware.sdk.post_tool = post_tool
++        contract = self.middleware.contract_for("api")
++        attribution = core.Attribution("agent-2", "session-2", "call-running")
++        self.assertIsNone(self.middleware._status(_ResultState.RUNNING))
++
++        running = _ToolResponse([_TextBlock("still running")], state=_ResultState.RUNNING)
++        with self.assertNoLogs("tokenless_agentscope._v2", level="WARNING"):
++            result = await self.middleware._after_response(
++                running,
++                "api",
++                contract,
++                core.OutputOptimization.NONE,
++                attribution,
++                None,
++            )
++        self.assertIs(result, running)
++        self.assertEqual(result.content, [_TextBlock("still running")])
++        self.assertEqual(result.state, _ResultState.RUNNING)
++        self.assertEqual(self.middleware._post_tool_failures, 0)
++
++        unknown = _ToolResponse([_TextBlock("future state")], state="paused")
++        with self.assertLogs("tokenless_agentscope._v2", level="WARNING") as logs:
++            unknown_result = await self.middleware._after_response(
++                unknown,
++                "api",
++                contract,
++                core.OutputOptimization.NONE,
++                attribution,
++                None,
++            )
++        self.assertIs(unknown_result, unknown)
++        self.assertEqual(self.middleware._post_tool_failures, 0)
++        self.assertIn("paused", logs.output[0])
++        self.assertIn("call-running", logs.output[0])
++
+     async def test_error_context_is_owned_by_core(self) -> None:
+         async def post_tool(request):
+             self.assertEqual(request.status, core.ToolResultStatus.ERROR)
+diff --git a/src/tokenless/tests/test_qwenpaw_plugin.py b/src/tokenless/tests/test_qwenpaw_plugin.py
+index c12e7c670..4ab1cb6ed 100755
+--- a/src/tokenless/tests/test_qwenpaw_plugin.py
++++ b/src/tokenless/tests/test_qwenpaw_plugin.py
+@@ -495,6 +495,107 @@ class PluginTest(unittest.IsolatedAsyncioTestCase):
+         self.assertEqual(items[0], "stream-chunk")
+         self.assertEqual(items[1].content, [_TextBlock(text="small")])
+ 
++    async def test_streaming_running_tool_responses_pass_through_before_final_success(
++        self,
++    ) -> None:
++        seen_post = []
++
++        async def pre_tool(request):
++            return core.PreToolResponse(
++                arguments={**request.arguments, "command": "/rtk cargo test"},
++                action=core.PreToolAction.REPLACE_ARGUMENTS,
++                output_optimization=core.OutputOptimization.RTK,
++            )
++
++        async def post_tool(request):
++            seen_post.append(request)
++            return _post_response("compact final")
++
++        self.sdk.pre_tool = pre_tool
++        self.sdk.post_tool = post_tool
++        call = _Call(
++            id="call-stream",
++            name="execute_shell_command",
++            input='{"command": "cargo test"}',
++        )
++        running_1 = _ToolResponse(
++            content=[_TextBlock(text="compiling...")], state=_ResultState.RUNNING
++        )
++        running_2 = _ToolResponse(
++            content=[_TextBlock(text="running tests...")], state=_ResultState.RUNNING
++        )
++        final = _ToolResponse(
++            content=[_TextBlock(text="big final output")], state=_ResultState.SUCCESS
++        )
++
++        async def next_handler(**_kwargs):
++            yield running_1
++            yield running_2
++            yield final
++
++        with self.assertNoLogs(plugin.logger, level="WARNING"):
++            items = await _collect(
++                self.middleware.on_acting(self.agent, {"tool_call": call}, next_handler)
++            )
++
++        self.assertEqual(len(items), 3)
++        self.assertIs(items[0], running_1)
++        self.assertEqual(items[0].content, [_TextBlock(text="compiling...")])
++        self.assertEqual(items[0].state, _ResultState.RUNNING)
++        self.assertIs(items[1], running_2)
++        self.assertEqual(items[1].content, [_TextBlock(text="running tests...")])
++        self.assertEqual(items[1].state, _ResultState.RUNNING)
++        self.assertEqual(items[2].content, [_TextBlock(text="compact final")])
++        self.assertEqual(items[2].state, _ResultState.SUCCESS)
++        self.assertEqual(len(seen_post), 1)
++        self.assertEqual(seen_post[0].status, core.ToolResultStatus.SUCCESS)
++        self.assertEqual(seen_post[0].output_optimization, core.OutputOptimization.RTK)
++        self.assertEqual(seen_post[0].command, "/rtk cargo test")
++        self.assertEqual(
++            seen_post[0].attribution,
++            core.Attribution("qwenpaw", "session-1", "call-stream"),
++        )
++        self.assertEqual(self.middleware.post_tool_failures, 0)
++
++    async def test_after_response_preserves_running_and_unrecognized_states(self) -> None:
++        async def post_tool(_request):
++            raise AssertionError(
++                "post_tool must not run for non-terminal or unrecognized states"
++            )
++
++        self.sdk.post_tool = post_tool
++        running = _ToolResponse(
++            content=[_TextBlock(text="in progress")], state=_ResultState.RUNNING
++        )
++        attribution = core.Attribution("qwenpaw", "session-1", "call-running")
++        with self.assertNoLogs(plugin.logger, level="WARNING"):
++            result = await self.middleware._after_response(
++                running,
++                "execute_shell_command",
++                "command_output",
++                core.OutputOptimization.NONE,
++                attribution,
++                "cargo test",
++            )
++        self.assertIs(result, running)
++        self.assertEqual(result.content, [_TextBlock(text="in progress")])
++        self.assertEqual(result.state, _ResultState.RUNNING)
++        self.assertEqual(self.middleware.post_tool_failures, 0)
++
++        unknown = _ToolResponse(content=[_TextBlock(text="future")], state="paused")
++        with self.assertLogs(plugin.logger, level="WARNING") as logs:
++            unknown_result = await self.middleware._after_response(
++                unknown,
++                "execute_shell_command",
++                "command_output",
++                core.OutputOptimization.NONE,
++                attribution,
++                "cargo test",
++            )
++        self.assertIs(unknown_result, unknown)
++        self.assertEqual(self.middleware.post_tool_failures, 0)
++        self.assertIn("paused", logs.output[0])
++
+     async def test_post_tool_constructor_failure_preserves_original_response(self) -> None:
+         original = core.PostToolRequest
+         seen = {}

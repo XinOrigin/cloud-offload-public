@@ -1,0 +1,26 @@
+{
+  "item": "w18-sight-campaign-ev",
+  "kind": "sight_bench_py",
+  "branch": "fix/sight/reject-corrupt-campaign-artifacts",
+  "commit_sha": "7301c48940ed98bb9323c53da05c20e4d47333e4",
+  "base_sha": "863e7b29809a9a3d3be3c0757b24e303cdc81370",
+  "changed_files": [
+    "src/agentsight/scripts/benchmark/campaign/campaign.py",
+    "src/agentsight/scripts/benchmark/campaign/campaign_evaluation.py",
+    "src/agentsight/scripts/benchmark/campaign/campaign_evidence.py",
+    "src/agentsight/scripts/benchmark/tests/test_campaign_evidence_integrity.py"
+  ],
+  "sparse_paths": [
+    "src/agentsight/scripts/benchmark",
+    "src/agentsight/src/bpf"
+  ],
+  "test_files": [
+    "src/agentsight/scripts/benchmark/tests/test_campaign_evidence_integrity.py"
+  ],
+  "changed_py": [
+    "src/agentsight/scripts/benchmark/campaign/campaign.py",
+    "src/agentsight/scripts/benchmark/campaign/campaign_evaluation.py",
+    "src/agentsight/scripts/benchmark/campaign/campaign_evidence.py",
+    "src/agentsight/scripts/benchmark/tests/test_campaign_evidence_integrity.py"
+  ]
+}

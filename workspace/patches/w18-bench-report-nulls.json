@@ -1,0 +1,25 @@
+{
+  "item": "w18-bench-report-nulls",
+  "kind": "benchmark_py",
+  "branch": "fix/benchmark/handle-null-prompt-and-trace-fields",
+  "commit_sha": "126464f4b83adebac4a67cd5c75d8c9b0af4a378",
+  "base_sha": "863e7b29809a9a3d3be3c0757b24e303cdc81370",
+  "changed_files": [
+    "benchmark/claweval-runner/scripts/generate_trial_reports.py",
+    "benchmark/claweval-runner/scripts/report_evidence.py",
+    "benchmark/claweval-runner/scripts/report_formatting.py",
+    "benchmark/claweval-runner/tests/test_report_evidence_validation.py"
+  ],
+  "sparse_paths": [
+    "benchmark/claweval-runner"
+  ],
+  "test_files": [
+    "benchmark/claweval-runner/tests/test_report_evidence_validation.py"
+  ],
+  "changed_py": [
+    "benchmark/claweval-runner/scripts/generate_trial_reports.py",
+    "benchmark/claweval-runner/scripts/report_evidence.py",
+    "benchmark/claweval-runner/scripts/report_formatting.py",
+    "benchmark/claweval-runner/tests/test_report_evidence_validation.py"
+  ]
+}
