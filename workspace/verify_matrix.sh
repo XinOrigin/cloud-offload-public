@@ -1,0 +1,300 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+ITEM="${OFFLOAD_ITEM:?OFFLOAD_ITEM not set}"
+ROOT_DIR="$(pwd)"
+META_JSON="$ROOT_DIR/patches/${ITEM}.json"
+PATCH_FILE="$ROOT_DIR/patches/${ITEM}.patch"
+RES_DIR="$ROOT_DIR/results"
+mkdir -p "$RES_DIR"
+LOG_FILE="$RES_DIR/${ITEM}.log"
+SUMMARY_FILE="$RES_DIR/${ITEM}.result.json"
+
+exec > >(tee -a "$LOG_FILE") 2>&1
+
+echo "=========================================="
+echo "[CLOUD-VERIFY] item=$ITEM host=$(hostname) cores=$(nproc) date=$(date -u +%FT%TZ)"
+echo "=========================================="
+
+KIND=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["kind"])' "$META_JSON")
+BASE_SHA=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["base_sha"])' "$META_JSON")
+SPARSE_PATHS=$(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1]))["sparse_paths"]))' "$META_JSON")
+TEST_FILES=$(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("test_files", [])))' "$META_JSON")
+CHANGED_PY=$(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("changed_py", [])))' "$META_JSON")
+PY36_FILES=$(python3 -c 'import json,sys; print(" ".join(json.load(open(sys.argv[1])).get("py36_files", [])))' "$META_JSON")
+BRANCH=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["branch"])' "$META_JSON")
+COMMIT_SHA=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["commit_sha"])' "$META_JSON")
+
+STATUS="PASS"
+FAILED_STEP=""
+PRE_FIX_PROOF="SKIPPED"
+
+fail_step() {
+  STATUS="FAIL"
+  FAILED_STEP="$1"
+  echo "[CLOUD-VERIFY][FAIL] step=$1"
+}
+
+WORK="/tmp/repo-${ITEM}"
+rm -rf "$WORK"
+mkdir -p "$WORK"
+cd "$WORK"
+
+echo "[STEP 1] Sparse clone upstream ANOLISA @ $BASE_SHA"
+git init -q
+git remote add origin https://github.com/agentic-os-org/ANOLISA.git
+git config core.sparseCheckout true
+git sparse-checkout set --no-cone $SPARSE_PATHS
+git fetch --depth 1 --filter=blob:none origin "$BASE_SHA"
+git checkout -q "$BASE_SHA"
+
+echo "[STEP 2] Verify patch applies cleanly"
+if ! git apply --check "$PATCH_FILE"; then
+  fail_step "git_apply_check"
+fi
+
+if [ "$STATUS" = "PASS" ]; then
+  case "$KIND" in
+    sight_ts)
+      echo "[STEP 3] Install dashboard npm deps"
+      cd "$WORK/src/agentsight/dashboard"
+      npm ci --no-audit --no-fund || fail_step "npm_ci"
+
+      if [ "$STATUS" = "PASS" ] && [ -n "$TEST_FILES" ]; then
+        echo "[STEP 4] Pre-fix fail proof (test hunks only on origin/main)"
+        cd "$WORK"
+        # Apply only test files to prove new regression tests fail before fix
+        git apply --include='src/agentsight/dashboard/tests/*' "$PATCH_FILE" 2>/dev/null || true
+        cd "$WORK/src/agentsight/dashboard"
+        PRE_FAIL=0
+        for script in test:api-client test:stale-load test:dashboard-controls test:token-savings-selection; do
+          if ! npm run "$script" >/tmp/pre_${script}.log 2>&1; then
+            PRE_FAIL=1
+            echo "  [PRE-FIX FAIL CONFIRMED] npm run $script failed as expected"
+          fi
+        done
+        if [ "$PRE_FAIL" = "1" ]; then
+          PRE_FIX_PROOF="CONFIRMED_FAIL_BEFORE_FIX"
+        else
+          PRE_FIX_PROOF="NO_PRE_FIX_FAIL_DETECTED"
+        fi
+        cd "$WORK"
+        git checkout -- .
+        git clean -fd
+      fi
+
+      if [ "$STATUS" = "PASS" ]; then
+        echo "[STEP 5] Apply full patch & run tsc + ALL dashboard tests"
+        cd "$WORK"
+        git apply "$PATCH_FILE" || fail_step "git_apply"
+        cd "$WORK/src/agentsight/dashboard"
+        npm run typecheck || fail_step "tsc_typecheck"
+        if [ "$STATUS" = "PASS" ]; then
+          SCRIPTS=$(node -e 'const p=require("./package.json"); console.log(Object.keys(p.scripts).filter(k=>k.startsWith("test:")).join(" "))')
+          for s in $SCRIPTS; do
+            echo "--- Running npm run $s ---"
+            if ! npm run "$s"; then
+              fail_step "npm_${s}"
+              break
+            fi
+          done
+        fi
+      fi
+      ;;
+
+    skill_py)
+      echo "[STEP 3] Install os-skills test deps + ruff"
+      python3 -m pip install -q -r "$WORK/src/os-skills/tests/requirements.txt" ruff || fail_step "pip_install"
+
+      if [ "$STATUS" = "PASS" ] && [ -n "$TEST_FILES" ]; then
+        echo "[STEP 4] Pre-fix fail proof (test hunks only on origin/main)"
+        cd "$WORK"
+        git apply --include='src/os-skills/tests/*' "$PATCH_FILE" 2>/dev/null || true
+        if ! python3 -B -m unittest -v $TEST_FILES >/tmp/pre_skill.log 2>&1; then
+          PRE_FIX_PROOF="CONFIRMED_FAIL_BEFORE_FIX"
+          echo "  [PRE-FIX FAIL CONFIRMED]"
+          tail -n 15 /tmp/pre_skill.log
+        else
+          PRE_FIX_PROOF="NO_PRE_FIX_FAIL_DETECTED"
+        fi
+        git checkout -- .
+        git clean -fd
+      fi
+
+      if [ "$STATUS" = "PASS" ]; then
+        echo "[STEP 5] Apply full patch & run upstream os-skills CI + zero-__pycache__ gate"
+        cd "$WORK"
+        git apply "$PATCH_FILE" || fail_step "git_apply"
+        if [ -n "$PY36_FILES" ]; then
+          python3 -B -c '
+import ast, sys
+for f in sys.argv[1:]:
+    ast.parse(open(f, encoding="utf-8").read(), filename=f, feature_version=(3, 6))
+    print("PY36_AST_OK:", f)
+' $PY36_FILES || fail_step "py36_ast"
+        fi
+        if [ "$STATUS" = "PASS" ] && [ -n "$CHANGED_PY" ]; then
+          ruff check $CHANGED_PY || fail_step "ruff_check"
+        fi
+        if [ "$STATUS" = "PASS" ]; then
+          # Run WITHOUT -B exactly like upstream CI!
+          python3 -m unittest discover -s src/os-skills/tests -v || fail_step "unittest_discover"
+        fi
+        if [ "$STATUS" = "PASS" ]; then
+          UNTRACKED=$(git status --short --untracked-files=all | grep -E '__pycache__|\.pyc' || true)
+          if [ -n "$UNTRACKED" ]; then
+            echo "ERROR: __pycache__ / .pyc pollution detected without -B:"
+            echo "$UNTRACKED"
+            fail_step "pycache_pollution"
+          else
+            echo "ZERO_PYCACHE_POLLUTION_OK"
+          fi
+        fi
+        if [ "$STATUS" = "PASS" ]; then
+          python3 src/os-skills/packaging/cosh_manifests.py || fail_step "cosh_manifests_run"
+        fi
+        if [ "$STATUS" = "PASS" ] && [ -f .github/actions/prebuilt-rust-common/test_plan_matrix.py ]; then
+          python3 .github/actions/prebuilt-rust-common/test_plan_matrix.py || fail_step "test_plan_matrix"
+        fi
+        if [ "$STATUS" = "PASS" ] && [ -f .github/actions/build-os-skills-prebuilt/test.sh ]; then
+          bash .github/actions/build-os-skills-prebuilt/test.sh || fail_step "build_os_skills_test_sh"
+        fi
+      fi
+      ;;
+
+    sec_core_v2_py)
+      echo "[STEP 3] Setup Python lint/test tools & check Rust toolchain"
+      command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh
+      export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+      rustc --version
+      cargo --version
+      rustup component add rustfmt clippy >/dev/null 2>&1 || true
+
+      if [ "$STATUS" = "PASS" ]; then
+        echo "[STEP 4] Pre-fix fail proof on Python test_llm_engine.py"
+        cd "$WORK"
+        git apply --include='src/agent-sec-core/tests/*' "$PATCH_FILE" 2>/dev/null || true
+        if ! (cd "$WORK/src/agent-sec-core" && uv run --project agent-sec-cli --with pytest pytest -q tests/unit-test/code_scanner/test_llm_engine.py >/tmp/pre_sec_py.log 2>&1); then
+          PRE_FIX_PROOF="CONFIRMED_FAIL_BEFORE_FIX_PY"
+          echo "  [PRE-FIX PY FAIL CONFIRMED]"
+          tail -n 15 /tmp/pre_sec_py.log
+        else
+          PRE_FIX_PROOF="NO_PY_PRE_FAIL"
+        fi
+        git checkout -- .
+        git clean -fd
+      fi
+
+      if [ "$STATUS" = "PASS" ]; then
+        echo "[STEP 5] Apply full patch & verify Rust V2 + Python V1 gates"
+        cd "$WORK"
+        git apply "$PATCH_FILE" || fail_step "git_apply"
+
+        echo "--- Rust V2 fmt ---"
+        cargo fmt --manifest-path src/agent-sec-core/v2/Cargo.toml --all -- --check || fail_step "cargo_fmt"
+
+        if [ "$STATUS" = "PASS" ]; then
+          echo "--- Rust V2 clippy (pedantic + deny warnings) ---"
+          cargo clippy --manifest-path src/agent-sec-core/v2/Cargo.toml -p asc-capability-code-scan --all-targets -- -D warnings || fail_step "cargo_clippy"
+        fi
+
+        if [ "$STATUS" = "PASS" ]; then
+          echo "--- Rust V2 unit tests ---"
+          cargo test --manifest-path src/agent-sec-core/v2/Cargo.toml -p asc-capability-code-scan -- --nocapture || fail_step "cargo_test"
+        fi
+
+        if [ "$STATUS" = "PASS" ]; then
+          echo "--- Rust V2 pre-fix fail proof (revert llm.rs prod function only? run test check) ---"
+          # Confirm Cargo.lock wasn't dirtied
+          git diff --name-only src/agent-sec-core/v2/Cargo.lock | grep -q Cargo.lock && echo "NOTE: Cargo.lock modified by cargo (expected only if outdated)" || true
+        fi
+
+        if [ "$STATUS" = "PASS" ]; then
+          echo "--- Python V1 black/isort/ruff/pytest ---"
+          cd "$WORK/src/agent-sec-core"
+          uv run --project agent-sec-cli --with ruff --with black --with isort --with pytest \
+            ruff check --config agent-sec-cli/pyproject.toml \
+            agent-sec-cli/src/agent_sec_cli/code_scanner/engine/llm_engine.py \
+            tests/unit-test/code_scanner/test_llm_engine.py || fail_step "py_ruff"
+        fi
+
+        if [ "$STATUS" = "PASS" ]; then
+          cd "$WORK/src/agent-sec-core"
+          uv run --project agent-sec-cli --with black --with isort \
+            black --check \
+            agent-sec-cli/src/agent_sec_cli/code_scanner/engine/llm_engine.py \
+            tests/unit-test/code_scanner/test_llm_engine.py || fail_step "py_black"
+        fi
+
+        if [ "$STATUS" = "PASS" ]; then
+          cd "$WORK/src/agent-sec-core"
+          uv run --project agent-sec-cli --with isort \
+            isort --check-only --profile black \
+            agent-sec-cli/src/agent_sec_cli/code_scanner/engine/llm_engine.py \
+            tests/unit-test/code_scanner/test_llm_engine.py || fail_step "py_isort"
+        fi
+
+        if [ "$STATUS" = "PASS" ]; then
+          cd "$WORK/src/agent-sec-core"
+          uv run --project agent-sec-cli --with pytest \
+            pytest -v tests/unit-test/code_scanner/test_llm_engine.py || fail_step "py_pytest"
+        fi
+      fi
+      ;;
+
+    tokenless_py)
+      echo "[STEP 3] Install tokenless deps + ruff + pytest"
+      command -v uv >/dev/null 2>&1 || curl -LsSf https://astral.sh/uv/install.sh | sh
+      export PATH="$HOME/.local/bin:$PATH"
+
+      if [ "$STATUS" = "PASS" ] && [ -n "$TEST_FILES" ]; then
+        echo "[STEP 4] Pre-fix fail proof"
+        cd "$WORK"
+        git apply --include='src/tokenless/*test*' "$PATCH_FILE" 2>/dev/null || true
+        if ! (cd "$WORK/src/tokenless" && uv run --with pytest pytest -q $TEST_FILES >/tmp/pre_tl.log 2>&1); then
+          PRE_FIX_PROOF="CONFIRMED_FAIL_BEFORE_FIX"
+          echo "  [PRE-FIX FAIL CONFIRMED]"
+        else
+          PRE_FIX_PROOF="NO_PRE_FIX_FAIL_DETECTED"
+        fi
+        git checkout -- .
+        git clean -fd
+      fi
+
+      if [ "$STATUS" = "PASS" ]; then
+        echo "[STEP 5] Apply full patch & run ruff + pytest"
+        cd "$WORK"
+        git apply "$PATCH_FILE" || fail_step "git_apply"
+        if [ -n "$CHANGED_PY" ]; then
+          uv run --with ruff ruff check $CHANGED_PY || fail_step "ruff_check"
+        fi
+        if [ "$STATUS" = "PASS" ]; then
+          uv run --with pytest pytest -v $TEST_FILES || fail_step "pytest"
+        fi
+      fi
+      ;;
+
+    *)
+      fail_step "unknown_kind_${KIND}"
+      ;;
+  esac
+fi
+
+python3 - "$SUMMARY_FILE" "$ITEM" "$BRANCH" "$COMMIT_SHA" "$STATUS" "$FAILED_STEP" "$PRE_FIX_PROOF" <<'PY'
+import json, sys
+out, item, branch, sha, status, failed, prefix = sys.argv[1:]
+with open(out, "w", encoding="utf-8") as fp:
+    json.dump({
+        "item": item,
+        "branch": branch,
+        "commit_sha": sha,
+        "status": status,
+        "failed_step": failed,
+        "pre_fix_proof": prefix,
+    }, fp, indent=2)
+PY
+
+echo "=========================================="
+echo "[CLOUD-VERIFY] DONE item=$ITEM status=$STATUS failed_step=$FAILED_STEP pre_fix=$PRE_FIX_PROOF"
+echo "=========================================="
+[ "$STATUS" = "PASS" ]

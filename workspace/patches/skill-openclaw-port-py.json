@@ -1,0 +1,24 @@
+{
+  "item": "skill-openclaw-port-py",
+  "kind": "skill_py",
+  "branch": "fix/skill/harden-openclaw-gateway-port-cleanup",
+  "commit_sha": "cd3cf94971fd0d233eb0d3d9a78a2aa46080e4a2",
+  "base_sha": "1b38b84163d226f3a136fbb8bb077f53bd416804",
+  "changed_files": [
+    "src/os-skills/ai/install-openclaw/scripts/install_openclaw.py",
+    "src/os-skills/tests/test_openclaw_gateway_port_cleanup.py"
+  ],
+  "sparse_paths": [
+    "src/os-skills",
+    ".github/actions/prebuilt-rust-common",
+    ".github/actions/build-os-skills-prebuilt"
+  ],
+  "test_files": [
+    "src/os-skills/tests/test_openclaw_gateway_port_cleanup.py"
+  ],
+  "changed_py": [
+    "src/os-skills/ai/install-openclaw/scripts/install_openclaw.py",
+    "src/os-skills/tests/test_openclaw_gateway_port_cleanup.py"
+  ],
+  "py36_files": []
+}
