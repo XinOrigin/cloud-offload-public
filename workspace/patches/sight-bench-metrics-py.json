@@ -1,0 +1,26 @@
+{
+  "item": "sight-bench-metrics-py",
+  "kind": "sight_bench_py",
+  "branch": "fix/sight/harden-benchmark-metrics-and-stats",
+  "commit_sha": "1f11ef1d861949754d85899a3c3e081d69ac4e06",
+  "base_sha": "2069dd67ec0dc8168d46156b465106e715ccfb9b",
+  "changed_files": [
+    "src/agentsight/scripts/benchmark/single_run/benchmark_stats.py",
+    "src/agentsight/scripts/benchmark/single_run/collect_metrics.py",
+    "src/agentsight/scripts/benchmark/single_run/h2load_stats.py",
+    "src/agentsight/scripts/benchmark/tests/test_metrics_collection_hardening.py"
+  ],
+  "sparse_paths": [
+    "src/agentsight/scripts/benchmark"
+  ],
+  "test_files": [
+    "src/agentsight/scripts/benchmark/tests/test_metrics_collection_hardening.py"
+  ],
+  "changed_py": [
+    "src/agentsight/scripts/benchmark/single_run/benchmark_stats.py",
+    "src/agentsight/scripts/benchmark/single_run/collect_metrics.py",
+    "src/agentsight/scripts/benchmark/single_run/h2load_stats.py",
+    "src/agentsight/scripts/benchmark/tests/test_metrics_collection_hardening.py"
+  ],
+  "py36_files": []
+}

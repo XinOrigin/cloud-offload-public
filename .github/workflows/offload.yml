@@ -1,0 +1,35 @@
+name: Cloud Offload (w17-sight-bench)
+on:
+  push:
+    branches: ['ci/offload-**']
+permissions:
+  contents: read
+jobs:
+  offload:
+    name: Ubuntu 24.04 (w17-sight-bench)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        item: ["sight-bench-metrics-py"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          persist-credentials: false
+      - name: Run Offloaded Command
+        working-directory: workspace
+        env:
+          OFFLOAD_ITEM: ${{ matrix.item }}
+        run: bash -eo pipefail ../.cloud-offload/run.sh
+      - name: Upload Offload Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: offload-w17-sight-bench-${{ matrix.item }}
+          path: |
+            workspace/results/*
+          retention-days: 1
+          if-no-files-found: warn
