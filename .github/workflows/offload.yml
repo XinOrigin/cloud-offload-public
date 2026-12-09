@@ -1,0 +1,21 @@
+name: Cloud Offload (w20-a4-swe-lifecycle-post-28756)
+on:
+  push:
+    branches: ['ci/offload-**']
+permissions:
+  contents: read
+jobs:
+  offload:
+    name: Ubuntu 24.04 (w20-a4-swe-lifecycle-post-28756)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+          persist-credentials: false
+      - name: Run Offloaded Command
+        working-directory: workspace
+        env:
+          CLOUD_OFFLOAD: "1"
+        run: bash -eo pipefail ../.cloud-offload/run.sh
